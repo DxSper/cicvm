@@ -49,7 +49,7 @@ class Shell:
         # Quotes split the marker in the typed line, so that its echo cannot match.
         echo = b"_E''%d_$?_" % self._count
         end = re.compile(rb"_E%d_(\d+)_" % self._count)
-        # On a busy computer ksh can lose its standard output: say so on the other one, and restore it.
+        # A signal during dup2 makes ksh lose its standard output: say so on the other one, and restore it.
         lost = b"_L%d_" % self._count
         rescue = b" || { echo _L''%d_ >&2; exec >&2; }" % self._count
         self.drain()
