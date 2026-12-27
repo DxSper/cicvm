@@ -113,7 +113,7 @@ function renderVms(vms) {
     button.ariaCurrent = vm.name === name;
     button.append(element("span", "", { className: `dot ${vm.state}`, title: STATES[vm.state] }), vm.name,
       element("small", vm.state === "ready" ? `CPU ${Math.round(vm.cores * 100)}%` : "",
-        { title: "100% is one processor core" }));
+        { title: "Average over the last minute. 100% is one processor core." }));
     const item = document.createElement("li");
     item.append(button);
     return item;
@@ -344,6 +344,10 @@ $("#screen").onkeydown = event => {
   send({ key });
 };
 
+for (const fold of document.querySelectorAll("details")) {
+  fold.open = localStorage.getItem(fold.id) === "open";
+  fold.ontoggle = () => localStorage.setItem(fold.id, fold.open ? "open" : "");
+}
 const remembered = localStorage.getItem("panel");
 if (tabs.some(tab => tab.dataset.panel === remembered)) show(remembered);
 render();

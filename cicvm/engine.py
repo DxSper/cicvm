@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 import psutil
@@ -22,7 +23,7 @@ ENTRY_POINT = 0x880138E0
 LOG, FRAME = "console.log", "frame.rgb"      # in the run directory
 RAM_MB = 384
 JIT_CACHE_MB = 96
-USAGE_INTERVAL = 0.9
+USAGE_INTERVAL, USAGE_PERIOD = 0.9, 60
 # Ties the guest's clock to the instructions it runs: 4 ns each, idle time skipped.
 STEADY_CLOCK = "shift=2,sleep=off"
 
@@ -140,8 +141,8 @@ class Engine:
                                              stdout=out, stderr=out, creationflags=flags)
         _kill_with_parent(self._process)
         self._stats = psutil.Process(self._process.pid)
-        self._stats.cpu_percent()
-        self._usage, self._measured = {"cores": 0.0, "memory": 0}, 0.0
+        self._usage = {"cores": 0.0, "memory": 0}
+        self._samples = deque([(time.monotonic(), 0.0)])     # time, processor seconds used
         try:
             self.monitor = Monitor(monitor)
         except OSError as e:
@@ -157,11 +158,16 @@ class Engine:
         return lines[-1][:300] if lines else ""
 
     def usage(self) -> dict:
-        """Processor use in cores, memory in MB."""
-        if time.monotonic() - self._measured > USAGE_INTERVAL:
-            self._measured = time.monotonic()
+        """Processor use in cores, averaged over the last minute, and memory in MB."""
+        now, samples = time.monotonic(), self._samples
+        if now - samples[-1][0] > USAGE_INTERVAL:
             with contextlib.suppress(psutil.Error):
-                self._usage = {"cores": round(self._stats.cpu_percent() / 100, 2),
+                times = self._stats.cpu_times()
+                samples.append((now, times.user + times.system))
+                while samples[1][0] <= now - USAGE_PERIOD:
+                    samples.popleft()
+                (start, before), (_, used) = samples[0], samples[-1]
+                self._usage = {"cores": round((used - before) / (now - start), 2),
                                "memory": self._stats.memory_info().rss >> 20}
         return self._usage
 

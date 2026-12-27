@@ -82,17 +82,17 @@
     <div id="plugged" hidden><p></p><button id="unplug">Unplug</button></div>
   </section>
 
-  <section>
-    <h3>Snapshots</h3>
+  <details id="snapshots-fold">
+    <summary><h3>Snapshots</h3></summary>
     <ul id="snapshots"></ul>
     <form id="save"><input name="name" placeholder="Name" aria-label="Snapshot name" pattern="\w[\w.\-]{0,63}" required autocomplete="off" spellcheck="false"><button>Save</button></form>
-  </section>
+  </details>
 
-  <section>
-    <h3>Engine</h3>
+  <details id="engine-fold">
+    <summary><h3>Engine</h3></summary>
     <dl id="usage"><dt>Processor</dt><dd></dd><dt>Memory</dt><dd></dd><dt>Uptime</dt><dd></dd></dl>
     <label class="switch">Skip idle time <input id="warp" type="checkbox" role="switch"></label>
-  </section>
+  </details>
 </aside>
 <div id="toast" role="alert" popover="manual"></div>
 </body>

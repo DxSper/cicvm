@@ -98,7 +98,12 @@ td:last-child { color: var(--quiet); text-align: right; font-variant-numeric: ta
 
 aside { overflow: auto; padding: 16px; border-left: 1px solid var(--line); }
 aside section { display: grid; gap: 10px; }
-aside section + section { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+aside > * + * { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+aside details + details { margin-top: 16px; }
+summary { display: flex; justify-content: space-between; align-items: center; cursor: default; }
+summary::after { content: ""; width: 6px; height: 6px; margin-right: 4px; border: solid var(--quiet); border-width: 0 1.5px 1.5px 0; rotate: -45deg; transition: rotate .15s; }
+details[open] > summary::after { rotate: 45deg; }
+details > :not(summary) { margin-top: 10px; }
 aside form { display: grid; gap: 8px; }
 aside label { display: flex; align-items: center; gap: 6px; }
 #save, #new-vm { grid-template-columns: 1fr auto; display: grid; gap: 6px; }

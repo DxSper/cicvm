@@ -23,7 +23,7 @@ The CIC is the computer behind the iDrive screen of BMWs built around 2008 to 20
 You need Windows 10 or later, a 64-bit processor with AVX2, Python 3.11 and two images, `ifs.bin` and `flash.img`. Build the images with [IDEmu](https://github.com/herrbimmer/IDEmu) from software you are entitled to use: it writes them to its `cic` folder. None is distributed here.
 
 ```sh
-pip install https://github.com/DxSper/cicvm/releases/download/v1.0.3/cicvm-1.0.3-py3-none-any.whl
+pip install https://github.com/DxSper/cicvm/releases/download/v1.0.4/cicvm-1.0.4-py3-none-any.whl
 cicvm setup path/to/IDEmu/cic
 ```
 
@@ -66,6 +66,14 @@ The first `up` boots the CIC, which takes a few minutes. Later ones resume from 
 | `activity` `ui` `doctor` | who did what, interface, installation check |
 
 `-n NAME` selects another VM, `--json` prints JSON. `cicvm COMMAND --help` has the details.
+
+## Interface
+
+`cicvm ui` opens it in the browser. It shows the same VMs as the terminal, so you can follow what a script does while it runs.
+
+- The display takes the mouse wheel, the arrow keys, Enter, Escape, `M` for the menu and `O` for options. The knob on the right does the same.
+- Log, Terminal and Activity open from the bar under the display. Snapshots and Engine unfold on the right.
+- CPU is the average over the last minute. 100% is one processor core.
 
 ![What an agent did on a VM](docs/images/activity.png)
 
