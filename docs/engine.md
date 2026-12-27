@@ -10,6 +10,7 @@ The engine is QEMU 11.1.2 for SH-4 with a CIC board. `engine/overlay` holds new 
 | `0004-idle` | sleep in the kernel's idle loop, optional time skip |
 | `0005-windows-copy-without-symlinks` | build without the symbolic link privilege |
 | `0006-gdb-breakpoints` | breakpoints that also stop chained code |
+| `0007-ohci-long-writes` | USB writes above 2 KB, which made the CIC lose the stick |
 
 ## What makes it fast
 
