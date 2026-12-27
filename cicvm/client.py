@@ -112,6 +112,13 @@ class Client:
     def reboot(self) -> dict:
         return self._vm("POST", "/reboot")
 
+    def pause(self) -> None:
+        """Freeze the VM. The next operation resumes it."""
+        self._vm("POST", "/pause")
+
+    def resume(self) -> None:
+        self._vm("POST", "/resume")
+
     def stop(self) -> None:
         self._vm("DELETE")
 

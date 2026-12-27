@@ -11,6 +11,7 @@ Everything goes through one local service on `127.0.0.1:7785`. The CLI, the inte
 - `--json`, before the command, prints JSON.
 - `CICVM_VM` selects the VM and `CICVM_AGENT` names you in the activity log.
 - One operation runs at a time on each VM; others wait up to 30 seconds. Give each agent its own VM.
+- `cicvm pause` freezes a VM and its clock, and it then uses no processor. Any operation on it, `resume` included, lets it run again. Reading the log or the display does not.
 
 ## A test loop
 

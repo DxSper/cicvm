@@ -116,6 +116,9 @@ def activity(vm: Client, args) -> None:
 def up(vm: Client, args) -> None:
     status = next((s for s in vm.list() if s["name"] == vm.vm), None)
     if status and status["state"] == "ready":
+        if status["paused"]:
+            vm.resume()
+            return emit(args, vm.status(), f"{vm.vm} is running again")
         return emit(args, status, f"{vm.vm} is already running")
     start = time.monotonic()
     emit(args, vm.start(args.cold), f"{vm.vm} is ready ({time.monotonic() - start:.1f} s)")
@@ -125,13 +128,21 @@ def down(vm: Client, args) -> None:
     vm.stop()
 
 
+def pause(vm: Client, args) -> None:
+    vm.pause()
+
+
+def resume(vm: Client, args) -> None:
+    vm.resume()
+
+
 def reboot(vm: Client, args) -> None:
     emit(args, vm.reboot())
 
 
 def ls(vm: Client, args) -> None:
     vms = vm.list()
-    rows = [(s["name"], s["state"], s.get("cores", ""), s.get("memory", ""),
+    rows = [(s["name"], "paused" if s["paused"] else s["state"], s.get("cores", ""), s.get("memory", ""),
              (s["usb"] or {}).get("mount", ""), s["task"] or s["error"]) for s in vms]
     emit(args, vms, table(rows, ("NAME", "STATE", "CORES", "MB", "USB", "DOING")))
 
@@ -318,6 +329,8 @@ def parser() -> argparse.ArgumentParser:
     c = add(commands, "up", up, "start a VM and wait until it is usable")
     c.add_argument("--cold", action="store_true", help="boot instead of resuming the 'ready' snapshot")
     add(commands, "down", down, "stop a VM")
+    add(commands, "pause", pause, "freeze a VM, which then uses no processor; any command resumes it")
+    add(commands, "resume", resume, "let a paused VM run again")
     add(commands, "reboot", reboot, "cut the power and boot again, keeping the flash and EEPROM")
     add(commands, "ls", ls, "list the VMs")
 

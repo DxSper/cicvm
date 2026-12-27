@@ -60,7 +60,7 @@ class VM:
         self.task = ""                  # what holds the VM right now
         self.stick: dict | None = None
         self.loaded = ""                # snapshot held in the engine's memory
-        self.warp = False
+        self.warp = self.paused = False
         self.launches = 0
         self.console = Console(self.rundir / LOG)
         self.last_image: Path | None = None
@@ -91,6 +91,9 @@ class VM:
     def _require(self) -> Engine:
         if self.state != "ready" or not self.alive:
             raise VMError(f"{self.name} is not running")
+        if self.paused:
+            self._engine.monitor("cont")
+            self.paused = False
         return self._engine
 
     def status(self) -> dict:
@@ -98,7 +101,7 @@ class VM:
         if self.state == "ready" and engine and not engine.alive:
             self.state, self.error = "failed", engine.last_words() or "the engine stopped"
         status = {"name": self.name, "state": self.state, "error": self.error, "task": self.task,
-                  "snapshot": self.loaded, "warp": self.warp, "usb": self.stick}
+                  "snapshot": self.loaded, "warp": self.warp, "paused": self.paused, "usb": self.stick}
         if engine and engine.alive:
             status |= engine.usage()
             status["uptime"] = round(time.monotonic() - self._started)
@@ -158,7 +161,7 @@ class VM:
         self._shell: Shell | None = None
         self.launches += 1
         self._started, self._sticks = time.monotonic(), 0
-        self.stick, self.loaded, self.warp = None, "", False
+        self.stick, self.loaded, self.warp, self.paused = None, "", False, False
 
     def _await_ready(self) -> None:
         engine = self._engine
@@ -257,6 +260,15 @@ class VM:
         if self._shell:
             self._shell.close()
         self._engine, self.stick, self.loaded = None, None, ""
+
+    def pause(self) -> None:
+        """Freeze the guest and its clock. The next operation resumes it."""
+        with self.reserve("pause"):
+            self._require().monitor("stop")
+            self.paused = True
+
+    def resume(self) -> None:
+        self._require()
 
     # ---- shell and input
 

@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -55,6 +57,20 @@ def test_a_stopped_vm_refuses_work(app, http):
         assert (reply.status_code, reply.json()["error"]) == (409, "a is not running"), path
 
 
+def test_the_next_operation_resumes_a_paused_vm(app, http):
+    vm, sent = app.state.fleet.get("a", create=True), []
+    vm.state, vm._engine = "ready", SimpleNamespace(alive=True, monitor=sent.append, usage=dict, stop=lambda: None)
+    vm.knob = SimpleNamespace(turn=lambda steps: sent.append(steps), close=lambda: None)
+    vm._gps = vm.knob
+    vm._shell = None
+    assert http.post("/api/vms/a/pause").status_code == 200
+    assert http.get("/api/vms/a").json()["paused"]
+    http.post("/api/vms/a/input", json={"turn": 2})
+    assert not http.get("/api/vms/a").json()["paused"]
+    http.post("/api/vms/a/resume")
+    assert sent == ["stop", "cont", 2]
+
+
 def test_stream_sends_status(http):
     with http.websocket_connect("/api/stream", headers={"Host": "127.0.0.1:7785"}) as socket:
         message = socket.receive_json()
@@ -64,7 +80,7 @@ def test_stream_sends_status(http):
 def test_every_command_parses():
     lines = ["up --cold", "-n two down", "sh ls -l /", "log -f -g Error -l 5", "wait READY --from 0 -t 5",
              "key menu push", "turn -3", "usb plug . --usb0", "usb get a.txt -o b", "snap load clean", "snap prune",
-             "eeprom read 0x100 32", "eeprom arm", "warp on", "activity -a", "ui --tab"]
+             "pause", "resume", "eeprom read 0x100 32", "eeprom arm", "warp on", "activity -a", "ui --tab"]
     for line in lines:
         assert callable(cli.parser().parse_args(line.split()).action)
 

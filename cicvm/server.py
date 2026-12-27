@@ -158,6 +158,19 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
             vm.reboot()
         return vm.status()
 
+    @app.post("/api/vms/{name}/pause", tags=["power"])
+    def pause(name: str, agent: Agent = "") -> dict:
+        """Freeze the VM: it uses no processor until the next operation, which resumes it."""
+        with do(name, agent, "pause"):
+            fleet.get(name).pause()
+        return {}
+
+    @app.post("/api/vms/{name}/resume", tags=["power"])
+    def resume(name: str, agent: Agent = "") -> dict:
+        with do(name, agent, "resume"):
+            fleet.get(name).resume()
+        return {}
+
     @app.delete("/api/vms/{name}", tags=["power"])
     def stop(name: str, agent: Agent = "") -> dict:
         with do(name, agent, "down"):
@@ -185,6 +198,8 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
         """Block until a log line matches a regular expression. Without `from`, only new lines count."""
         vm = fleet.get(name)
         with do(name, agent, f"wait {shlex.quote(pattern)}") as event:
+            if vm.paused:
+                vm.resume()
             begin = vm.console.size() if start is None else start
             line, offset = vm.console.wait(pattern, begin, timeout, lambda: vm.alive)
             if line is None:

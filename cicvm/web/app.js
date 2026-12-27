@@ -72,18 +72,19 @@ async function draw(blob) {
 }
 
 function render() {
-  const { state, error, task, usb } = status;
+  const { state, error, task, usb, paused } = status;
   const ready = state === "ready";
   document.title = $("#name").textContent = name;
-  $("#state").textContent = error || (ready && task ? task : STATES[state]);
+  $("#state").textContent = error || (ready && task ? task : paused ? "Paused" : STATES[state]);
   $("#state").className = error ? "failed" : "";
 
   $("#start").hidden = ready || state === "starting";
   $("#start").disabled = busy;
   $("#stop").hidden = state === "off";
-  for (const id of ["#reboot", "#shot"]) $(id).hidden = !ready;
+  $("#pause").textContent = paused ? "Resume" : "Pause";
+  for (const id of ["#pause", "#reboot", "#shot"]) $(id).hidden = !ready;
   for (const control of document.querySelectorAll("aside button, aside input, #prompt input")) control.disabled = !ready;
-  for (const id of ["#reboot", "#unplug", "#plug button", "#save button"]) $(id).disabled = !ready || busy;
+  for (const id of ["#pause", "#reboot", "#unplug", "#plug button", "#save button"]) $(id).disabled = !ready || busy;
 
   $("canvas").hidden = !ready;
   $("#notice").hidden = ready;
@@ -111,8 +112,8 @@ function renderVms(vms) {
   $("#vms").replaceChildren(...shown.map(vm => {
     const button = element("button", "", { onclick: () => { location.search = `vm=${vm.name}`; } });
     button.ariaCurrent = vm.name === name;
-    button.append(element("span", "", { className: `dot ${vm.state}`, title: STATES[vm.state] }), vm.name,
-      element("small", vm.state === "ready" ? `CPU ${Math.round(vm.cores * 100)}%` : "",
+    button.append(element("span", "", { className: `dot ${vm.paused ? "paused" : vm.state}`, title: vm.paused ? "Paused" : STATES[vm.state] }), vm.name,
+      element("small", vm.paused ? "Paused" : vm.state === "ready" ? `CPU ${Math.round(vm.cores * 100)}%` : "",
         { title: "Average over the last minute. 100% is one processor core." }));
     const item = document.createElement("li");
     item.append(button);
@@ -248,6 +249,7 @@ function renderActivity(events) {
 // ---- power, USB, snapshots, engine
 
 $("#start").onclick = () => act("POST", "/start", {});
+$("#pause").onclick = () => act("POST", status.paused ? "/resume" : "/pause");
 $("#reboot").onclick = () => act("POST", "/reboot");
 $("#stop").onclick = () => api("DELETE").catch(complain);
 $("#shot").onclick = () => {
