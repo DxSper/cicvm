@@ -7,8 +7,11 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import __version__
+
 PACKAGE = Path(__file__).resolve().parent
 ENGINE_EXE = "qemu-system-sh4.exe" if os.name == "nt" else "qemu-system-sh4"
+ENGINE_STAMP = "VERSION"
 FIRMWARE_FILES = ("ifs.bin", "flash.img")
 
 
@@ -51,10 +54,19 @@ class Paths:
     def flash(self) -> Path:
         return self.firmware / "flash.img"
 
+    def engine_outdated(self) -> bool:
+        """Only setup's own engine has a version: any other one is the user's choice."""
+        if self.engine != self.home / "engine" / ENGINE_EXE:
+            return False
+        stamp = self.engine.with_name(ENGINE_STAMP)
+        return not stamp.is_file() or stamp.read_text().strip() != __version__
+
     def problems(self) -> list[str]:
         missing = []
         if not self.engine.is_file():
             missing.append(f"engine not found: {self.engine}")
+        elif self.engine_outdated():
+            missing.append("the engine comes from another version: run cicvm quit, then cicvm setup")
         missing += [f"firmware file not found: {self.firmware / name}"
                     for name in FIRMWARE_FILES if not (self.firmware / name).is_file()]
         return missing

@@ -23,11 +23,11 @@ Runs the BMW CIC head unit (QNX 6.3, SH7785) in a virtual machine, and lets you 
 You need Windows 10 or later, a 64-bit processor with AVX2, Python 3.11 and two images, `ifs.bin` and `flash.img`. Build the images with [IDEmu](https://github.com/herrbimmer/IDEmu) from software you are entitled to use: it writes them to its `cic` folder. None is distributed here.
 
 ```sh
-pip install https://github.com/DxSper/cicvm/releases/download/v1.0.0/cicvm-1.0.0-py3-none-any.whl
+pip install https://github.com/DxSper/cicvm/releases/download/v1.0.1/cicvm-1.0.1-py3-none-any.whl
 cicvm setup path/to/IDEmu/cic
 ```
 
-`setup` downloads the engine and copies the images.
+`setup` downloads the engine and copies the images. After an upgrade, run `cicvm quit` and `cicvm setup` again for the matching engine.
 
 ## Use
 

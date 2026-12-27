@@ -53,7 +53,7 @@ def setup(args) -> int:
     from .setup import install_engine, install_firmware
 
     paths = Paths.locate()
-    if not paths.engine.is_file():
+    if not paths.engine.is_file() or paths.engine_outdated():
         print("downloading the engine", flush=True)
         install_engine(paths)
     if args.firmware:

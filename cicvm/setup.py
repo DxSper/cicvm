@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path
 
 from . import __version__
-from .paths import FIRMWARE_FILES, Paths, SetupError
+from .paths import ENGINE_STAMP, FIRMWARE_FILES, Paths, SetupError
 
 REPOSITORY = "https://github.com/DxSper/cicvm"
 ENGINE_ZIP = "cicvm-engine-windows-x64.zip"
@@ -27,8 +27,12 @@ def install_engine(paths: Paths) -> None:
     expected = _download(ENGINE_ZIP + ".sha256").split()[0].decode()
     if hashlib.sha256(archive).hexdigest() != expected:
         raise SetupError(f"{ENGINE_ZIP} is damaged, try again")
-    with zipfile.ZipFile(io.BytesIO(archive)) as z:
-        z.extractall(paths.engine.parent)
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive)) as z:
+            z.extractall(paths.engine.parent)
+    except PermissionError:
+        raise SetupError("the engine is in use: run cicvm quit first") from None
+    paths.engine.with_name(ENGINE_STAMP).write_text(__version__)
 
 
 def install_firmware(paths: Paths, source: Path) -> None:

@@ -1,3 +1,4 @@
+import contextlib
 import socket
 import threading
 
@@ -16,7 +17,7 @@ def ksh():
 
     def serve():
         connection, _ = server.accept()
-        with connection:
+        with connection, contextlib.suppress(ConnectionResetError):
             while line := connection.recv(4096):
                 command, _, echo = line.decode().partition("; echo ")
                 connection.sendall(line.replace(b"\n", b"\r\n"))
