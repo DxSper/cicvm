@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from cicvm import cli
 from cicvm.paths import Paths
 from cicvm.server import create_app
-from cicvm.vm import FAULTS
+from cicvm.vm import FAULTS, VMError
 
 LOCAL = "http://127.0.0.1:7785"
 
@@ -71,6 +71,31 @@ def test_the_next_operation_resumes_a_paused_vm(app, http):
     assert sent == ["stop", "cont", 2]
 
 
+def test_a_stopped_vm_does_not_come_back(app):
+    vm = app.state.fleet.get("a", create=True)
+    vm.stop()
+    with pytest.raises(VMError, match="was stopped"):
+        vm._launch()
+
+
+def test_ready_is_reserved(app):
+    vm = app.state.fleet.get("a", create=True)
+    vm.state, vm._engine = "ready", SimpleNamespace(alive=True)
+    with pytest.raises(VMError, match="choose another name"):
+        vm.save("ready")
+
+
+@pytest.mark.parametrize("text, ports", [("23", (0, 23)), ("2323:23", (2323, 23))])
+def test_forwarded_ports(text, ports):
+    assert cli.forward(text) == ports
+
+
+@pytest.mark.parametrize("text", ["", "x", "23:", "70000", "1:2:3", "0"])
+def test_wrong_ports(text):
+    with pytest.raises(ValueError):
+        cli.forward(text)
+
+
 def test_stream_sends_status(http):
     with http.websocket_connect("/api/stream", headers={"Host": "127.0.0.1:7785"}) as socket:
         message = socket.receive_json()
@@ -79,7 +104,8 @@ def test_stream_sends_status(http):
 
 def test_every_command_parses():
     lines = ["up --cold", "-n two down", "sh ls -l /", "log -f -g Error -l 5", "wait READY --from 0 -t 5",
-             "key menu push", "turn -3", "usb plug . --usb0", "usb get a.txt -o b", "snap load clean", "snap prune",
+             "key menu push", "turn -3", "usb plug . --usb0", "usb get a.txt -o b",
+             "net plug -p 23 -p 8000:80", "net show", "changes", "snap load clean", "snap prune",
              "pause", "resume", "eeprom read 0x100 32", "eeprom arm", "warp on", "activity -a", "ui --tab"]
     for line in lines:
         assert callable(cli.parser().parse_args(line.split()).action)

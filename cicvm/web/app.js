@@ -109,16 +109,26 @@ function element(tag, text, properties) {
 
 function renderVms(vms) {
   const shown = vms.some(vm => vm.name === name) ? vms : [...vms, status];
-  $("#vms").replaceChildren(...shown.map(vm => {
-    const button = element("button", "", { onclick: () => { location.search = `vm=${vm.name}`; } });
-    button.ariaCurrent = vm.name === name;
-    button.append(element("span", "", { className: `dot ${vm.paused ? "paused" : vm.state}`, title: vm.paused ? "Paused" : STATES[vm.state] }), vm.name,
-      element("small", vm.paused ? "Paused" : vm.state === "ready" ? `CPU ${Math.round(vm.cores * 100)}%` : "",
-        { title: "Average over the last minute. 100% is one processor core." }));
-    const item = document.createElement("li");
-    item.append(button);
-    return item;
-  }));
+  const list = $("#vms");
+  const names = shown.map(vm => vm.name).join();
+  if (list.dataset.names !== names) {
+    list.dataset.names = names;
+    list.replaceChildren(...shown.map(vm => {
+      const button = element("button", "", { onclick: () => { location.search = `vm=${vm.name}`; } });
+      button.ariaCurrent = vm.name === name;
+      button.append(element("span", ""), vm.name,
+        element("small", "", { title: "Average over the last minute. 100% is one processor core." }));
+      const item = document.createElement("li");
+      item.append(button);
+      return item;
+    }));
+  }
+  // Updated in place: the button that has the keyboard focus must keep it.
+  shown.forEach((vm, i) => {
+    const button = list.children[i].firstChild;
+    Object.assign(button.firstChild, { className: `dot ${vm.paused ? "paused" : vm.state}`, title: vm.paused ? "Paused" : STATES[vm.state] });
+    button.lastChild.textContent = vm.paused ? "Paused" : vm.state === "ready" ? `CPU ${Math.round(vm.cores * 100)}%` : "";
+  });
 }
 
 // ---- log
@@ -341,9 +351,11 @@ for (const id of ["#screen", "#dial"]) {
 const KEYBOARD = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Enter: "push", Escape: "back", m: "menu", o: "option" };
 $("#screen").onkeydown = event => {
   const key = KEYBOARD[event.key];
-  if (!key || event.ctrlKey || event.metaKey || status.state !== "ready") return;
+  const steps = { PageUp: -1, PageDown: 1 }[event.key];
+  if (!(key || steps) || event.ctrlKey || event.metaKey || status.state !== "ready") return;
   event.preventDefault();
-  send({ key });
+  if (steps) rotate(steps * DETENT);
+  else send({ key });
 };
 
 for (const fold of document.querySelectorAll("details")) {

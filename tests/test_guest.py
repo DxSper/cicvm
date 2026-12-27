@@ -20,13 +20,18 @@ def ksh():
         connection, _ = server.accept()
         with connection, contextlib.suppress(ConnectionResetError):
             while line := connection.recv(4096):
-                command, _, echo = line.decode().removeprefix("{ ").partition("\n}; echo ")
+                command, _, echo = line.decode().removeprefix("eval '").partition("'; echo ")
+                command = command.replace("'\\''", "'")
                 connection.sendall(line.replace(b"\n", b"\r\n"))
                 if command not in replies:
                     continue
                 output, status = replies[command]
                 if status is None:
                     connection.sendall(f"{output}\r\n# ".encode())
+                    continue
+                if output == "LOST":
+                    output = echo.partition("echo ")[2].partition(" ")[0].replace("''", "") + "\r\n"
+                    connection.sendall(output.encode())
                     continue
                 marker = echo.partition(" || ")[0].replace("''", "").replace("$?", str(status))
                 connection.sendall(f"{output}{marker}\r\n# ".encode())
@@ -70,12 +75,12 @@ def test_driver_crash_is_reported_at_once(ksh):
 
 def test_lost_output_is_reported_at_once(ksh):
     shell, replies = ksh
-    replies["ls"] = ("_L1_\r\n", 0)
+    replies["ls"] = ("LOST", 0)
     with pytest.raises(ShellError, match="lost the output of: ls"):
         shell.run("ls", 5)
 
 
-@pytest.mark.parametrize("command", ["sleep 9 &", "ls # all", "echo a\necho b"])
+@pytest.mark.parametrize("command", ["sleep 9 &", "ls # all", "echo 'a b'", "echo a\necho b"])
 def test_command_shapes(ksh, command):
     shell, replies = ksh
     replies[command] = ("done\r\n", 0)

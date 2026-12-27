@@ -228,6 +228,32 @@ def turn(vm: Client, args) -> None:
 
 # ---- USB
 
+def forward(text: str) -> tuple[int, int]:
+    host, _, guest = text.rpartition(":")
+    ports = int(host or 0), int(guest)
+    if not (0 <= ports[0] < 65536 and 0 < ports[1] < 65536):
+        raise ValueError
+    return ports
+
+
+def show_network(args, network: dict | None) -> None:
+    lines = [f"{network['interface']} {network['address']}"] if network else ["unplugged"]
+    lines += [f"127.0.0.1:{host} -> {guest}" for guest, host in (network or {}).get("ports", {}).items()]
+    emit(args, network, "\n".join(lines))
+
+
+def net_plug(vm: Client, args) -> None:
+    show_network(args, vm.connect(args.ports))
+
+
+def net_show(vm: Client, args) -> None:
+    show_network(args, vm.status()["network"])
+
+
+def net_unplug(vm: Client, args) -> None:
+    vm.disconnect()
+
+
 def usb_plug(vm: Client, args) -> None:
     reply = vm.plug(args.path, args.usb0)
     emit(args, reply, reply["mount"])
@@ -375,6 +401,13 @@ def parser() -> argparse.ArgumentParser:
     c = add(usb, "get", usb_get, "copy a file out of the last stick")
     c.add_argument("path")
     c.add_argument("-o", "--output", metavar="FILE")
+
+    net = nested("net", "USB network adapter")
+    c = add(net, "plug", net_plug, "plug an adapter on a private network")
+    c.add_argument("-p", "--port", dest="ports", type=forward, action="append", default=[], metavar="[PORT:]CIC_PORT",
+                   help="open a port of the CIC to the programs of this computer")
+    add(net, "show", net_show, "print the address and the open ports")
+    add(net, "unplug", net_unplug, "remove the adapter")
 
     snap = nested("snap", "snapshots of a running VM")
     add(snap, "ls", snap_ls, "list snapshots")

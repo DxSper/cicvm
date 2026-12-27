@@ -148,6 +148,13 @@ class Client:
     def turn(self, steps: int) -> None:
         self._vm("POST", "/input", {"turn": steps})
 
+    def connect(self, ports: list[tuple[int, int]] = ()) -> dict:
+        """Plug a network adapter. `ports`: (port of this computer or 0 for any, port of the CIC)."""
+        return self._vm("POST", "/network", {"ports": list(ports)})
+
+    def disconnect(self) -> None:
+        self._vm("DELETE", "/network")
+
     def plug(self, path: Path | str, usb0: bool = False) -> dict:
         return self._vm("POST", "/usb", {"path": str(Path(path).resolve()), "usb0": usb0})
 

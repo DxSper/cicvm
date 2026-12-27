@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import secrets
 import socket
 import threading
 import time
@@ -40,27 +41,26 @@ class Shell:
 
     INTERRUPT = b"\x03"
     # ksh is back at its prompt without having run the command.
-    REFUSED = re.compile(rb"syntax error: [^\r\n]*\r*\n# $")
-    REASON = re.compile(rb"syntax error: [^\r\n]*")
+    REFUSED = re.compile(rb"(syntax error: [^\r\n]*)\r*\n(?:\[\d+\] [^\n]*\n)*# $")
     DRIVER_CRASH = re.compile(rb"\(devc-sersci\) terminated")
 
     def __init__(self, port: int):
         self._socket = connect(port)
-        self._count = 0
 
     def run(self, command: str, timeout: float = 60) -> tuple[str, int]:
         """Return (output, exit status)."""
-        self._count += 1
-        # Quotes split the marker in the typed line, so that its echo cannot match.
-        echo = b"_E''%d_$?_" % self._count
-        end = re.compile(rb"_E%d_(\d+)_" % self._count)
+        # The command cannot guess the mark. Quotes split it in the typed line, so that its echo cannot match.
+        mark = secrets.token_hex(4).encode()
+        echo = b"_E''%s_$?_" % mark
+        end = re.compile(rb"_E%s_(\d+)_" % mark)
         # A signal during dup2 makes ksh lose its standard output: say so on the other one, and restore it.
-        lost = b"_L%d_" % self._count
-        rescue = b" || { echo _L''%d_ >&2; exec >&2; }" % self._count
+        lost = b"_L%s_" % mark
+        rescue = b" || { echo _L''%s_ >&2; exec >&2; }" % mark
         self.drain()
         before = psutil.cpu_times()
-        # Braces: ksh reads all the lines before it runs them, and "&" or "#" may end the command.
-        self._socket.sendall(b"{ " + command.encode() + b"\n}; echo " + echo + rescue + b"\n")
+        # With eval, ksh reads every line before it runs one, and "&" or "#" may end the command.
+        typed = b"eval '%s'; echo " % command.encode().replace(b"'", b"'\\''")
+        self._socket.sendall(typed + echo + rescue + b"\n")
         data, deadline = b"", time.monotonic() + timeout
         while not (match := end.search(data)):
             left = deadline - time.monotonic()
@@ -78,8 +78,8 @@ class Shell:
             data += chunk
             if lost in data:
                 raise LostOutput(f"the CIC's shell lost the output of: {command} (it works again)")
-            if self.REFUSED.search(data.partition(echo)[2]):
-                raise ShellError(self.REASON.search(data)[0].decode("latin-1"))
+            if refused := self.REFUSED.search(data.partition(echo)[2]):
+                raise ShellError(refused[1].decode("latin-1"))
             if self.DRIVER_CRASH.search(data):
                 raise ShellError("the CIC's serial driver crashed: load a snapshot or reboot")
         return self._clean(data[:match.start()], echo), int(match[1])

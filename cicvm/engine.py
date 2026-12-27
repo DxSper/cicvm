@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 
 import psutil
@@ -76,8 +77,12 @@ class Monitor:
 
     def __call__(self, command: str, timeout: float = 120) -> str:
         with self._lock:
-            self._socket.sendall(command.encode() + b"\n")
-            reply = self._read(timeout)
+            try:
+                self._socket.sendall(command.encode() + b"\n")
+                reply = self._read(timeout)
+            except OSError as e:
+                self._socket.close()    # a late reply would answer the next command
+                raise EngineError(f"the engine did not answer {command.split()[0]}: {e}") from e
         # Drop the echoed command line and the next prompt.
         body = reply.split(b"\n", 1)[1][:-len(self.PROMPT)]
         return body.decode("latin-1").replace("\r", "").strip()
@@ -93,10 +98,10 @@ class Monitor:
         self._socket.close()
 
 
-def _kill_with_parent(process: subprocess.Popen) -> None:
-    """A crash of this program must not leave a hidden VM running."""
+def _kill_with_parent(process: subprocess.Popen) -> Callable[[], None]:
+    """A crash of this program must not leave a hidden VM running. Return what frees the job."""
     if os.name != "nt":
-        return
+        return lambda: None
     kernel32 = ctypes.WinDLL("kernel32")
     kernel32.CreateJobObjectW.restype = ctypes.c_void_p
     job = kernel32.CreateJobObjectW(None, None)
@@ -105,6 +110,7 @@ def _kill_with_parent(process: subprocess.Popen) -> None:
     info[4] = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     kernel32.SetInformationJobObject(ctypes.c_void_p(job), 9, info, ctypes.sizeof(info))
     kernel32.AssignProcessToJobObject(ctypes.c_void_p(job), ctypes.c_void_p(int(process._handle)))
+    return lambda: kernel32.CloseHandle(ctypes.c_void_p(job))
 
 
 class Engine:
@@ -139,7 +145,7 @@ class Engine:
         with open(self._output, "wb") as out:
             self._process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
                                              stdout=out, stderr=out, creationflags=flags)
-        _kill_with_parent(self._process)
+        self._free_job = _kill_with_parent(self._process)
         self._stats = psutil.Process(self._process.pid)
         self._usage = {"cores": 0.0, "memory": 0}
         self._samples = deque([(time.monotonic(), 0.0)])     # time, processor seconds used
@@ -175,6 +181,8 @@ class Engine:
         if self.alive:
             self._process.kill()
         self._process.wait(10)
+        free, self._free_job = self._free_job, lambda: None
+        free()
         if hasattr(self, "monitor"):
             self.monitor.close()
 

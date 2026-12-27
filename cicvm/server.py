@@ -54,6 +54,13 @@ class Stick(BaseModel):
     usb0: bool = False
 
 
+Port = Annotated[int, Field(ge=0, le=65535)]
+
+
+class Network(BaseModel):
+    ports: list[tuple[Port, Port]] = Field([], description="[port of this computer or 0 for any, port of the CIC]")
+
+
 class SnapshotName(BaseModel):
     name: str
 
@@ -259,6 +266,20 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
     def stick_file(name: str, path: str) -> Response:
         with fleet.get(name).stick_image() as image:
             return Response(image.read(path), media_type="application/octet-stream")
+
+    # ---- network
+
+    @app.post("/api/vms/{name}/network", tags=["network"])
+    def connect(name: str, body: Network, agent: Agent = "") -> dict:
+        """Plug a USB Ethernet adapter on a private network, without access to this computer or the internet."""
+        with do(name, agent, "net plug" + "".join(f" -p {host}:{guest}" for host, guest in body.ports)):
+            return fleet.get(name).connect(body.ports)
+
+    @app.delete("/api/vms/{name}/network", tags=["network"])
+    def disconnect(name: str, agent: Agent = "") -> dict:
+        with do(name, agent, "net unplug"):
+            fleet.get(name).disconnect()
+        return {}
 
     # ---- snapshots
 

@@ -11,6 +11,8 @@ The engine is QEMU 11.1.2 for SH-4 with a CIC board. `engine/overlay` holds new 
 | `0005-windows-copy-without-symlinks` | build without the symbolic link privilege |
 | `0006-gdb-breakpoints` | breakpoints that also stop chained code |
 | `0007-ohci-long-writes` | USB writes above 2 KB, which made the CIC lose the stick |
+| `0008-ocbp-translation` | `ocbp` translates its address, which the QNX kernel relies on |
+| `0009-usb-asix` | build of the USB Ethernet adapter |
 
 ## What makes it fast
 

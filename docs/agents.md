@@ -21,22 +21,25 @@ export CICVM_VM=agent-1 CICVM_AGENT=agent-1
 cicvm up
 cicvm snap save clean
 
-cicvm usb plug ./stick                  # prints the mount point
-cicvm sh "ksh /mnt/umass00100t6/run.sh" # exit status of the script
+stick=$(cicvm usb plug ./stick)         # prints the mount point
+cicvm sh "ksh $stick/run.sh"            # exit status of the script
+status=$?
 cicvm log -g 'Error|SIGSEGV'
 cicvm usb unplug
 cicvm usb get result.txt                # what the CIC wrote on the stick
 
 cicvm snap load clean                   # next run starts from the same state
+exit $status
 ```
 
-`snap load` restores memory, CPU, devices, flash and EEPROM. Snapshots are shared by all VMs. They belong to one engine and firmware: with another, take them again. `cicvm snap prune` then deletes the old ones.
+`snap save` and `snap load` need the stick unplugged. `snap load` restores memory, CPU, devices, flash and EEPROM. Snapshots are shared by all VMs. They belong to one engine and firmware: with another, take them again. `cicvm snap prune` then deletes the old ones.
 
 ## What did my installer change?
 
 ```sh
 cicvm snap load clean
-cicvm sh "ksh /mnt/umass00100t6/install.sh"
+stick=$(cicvm usb plug ./stick)
+cicvm sh "ksh $stick/install.sh"
 cicvm changes
 ```
 
@@ -79,6 +82,22 @@ Any other language can use the HTTP API. Its reference is on <http://127.0.0.1:7
 - QNX on the CIC has few tools: no `wc`, `sed`, `printf` or `date`. Use `ksh` built-ins.
 - A plugged folder becomes a FAT16 image. The CIC writes to the image, never to your folder.
 - `usb plug --usb0` makes the stick reachable as `/fs/usb0` too, its path in the car.
+
+## Network
+
+`cicvm net plug` plugs the USB Ethernet adapter that the CIC has a driver for, an ASIX AX88172, and sets its address:
+
+```console
+$ cicvm net plug -p 23 -p 8000:80
+en0 10.0.2.15
+127.0.0.1:55610 -> 23
+127.0.0.1:8000 -> 80
+```
+
+- The network is private to the VM. The CIC reaches neither your computer nor the internet.
+- `-p` opens one TCP port of the CIC on `127.0.0.1`, so every program on your computer can use it. Without a first number, a free port is chosen. For 21 and 23, cicvm starts the CIC's own FTP and Telnet servers, which ask for its root password.
+- FTP logs in, but cannot transfer files: it needs more ports, chosen as it runs. Use a USB stick.
+- `snap save`, `snap load` and `reboot` need the adapter unplugged.
 
 ## EEPROM faults
 

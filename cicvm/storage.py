@@ -3,7 +3,8 @@
 import re
 
 # A USB stick is mounted there too, and is not part of the CIC.
-LIST = 'for d in /mnt/*; do case "$d" in /mnt/umass*) ;; *) ls -laR "$d";; esac; done'
+LIST = ('(bad=0; for d in /mnt/*; do case "$d" in /mnt/umass*) ;; *) ls -laR "$d" || bad=1;; esac; done; '
+        'exit $bad)')
 ENTRY = re.compile(r"([-a-z])(\S+)\s+\d+\s+\S+\s+\S+\s+(\d+) (\w{3} \d\d\s+\S+) (.+)")
 NEAR = 16       # bytes: closer EEPROM changes make one range
 

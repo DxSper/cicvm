@@ -22,8 +22,13 @@ BOOT_SILENCE = 300             # a start that logs nothing for this long is stuc
 BOOT_ATTEMPTS = 3
 SHELL_SILENCE = 90
 SETTLE_TIMEOUT = 900
+GUEST_IP = "10.0.2.15"
+ADAPTER_DRIVER = "/lib/dll/devn-asix.so"
+ADAPTER_TIMEOUT = 20
+FTP, TELNET = 21, 23
 STICK_TIMEOUT = 240
 READY_SNAPSHOT = "ready"
+SNAPSHOT_FILES = threading.Lock()         # a snapshot is two files, shared by every VM
 SNAPSHOT_NAME = re.compile(r"\w[\w.-]{0,63}")
 EEPROM_SIZE = 0x2000
 MONITOR_CHUNK = 1024            # bytes; the monitor cuts lines at 4095 characters
@@ -59,6 +64,7 @@ class VM:
         self.error = ""
         self.task = ""                  # what holds the VM right now
         self.stick: dict | None = None
+        self.network: dict | None = None
         self.loaded = ""                # snapshot held in the engine's memory
         self.warp = self.paused = False
         self.launches = 0
@@ -68,6 +74,8 @@ class VM:
         self._started = 0.0
         self._engine: Engine | None = None
         self._lock = threading.RLock()
+        self._power = threading.Lock()      # held while an engine starts or the VM is stopped for good
+        self._stopped = False
         self._saved_knob = (0, 0)
         self._baseline: dict | None = None      # flash and EEPROM at the last snapshot
 
@@ -97,12 +105,19 @@ class VM:
             self.paused = False
         return self._engine
 
+    def _require_nothing_plugged(self) -> None:
+        if self.stick:
+            raise VMError("unplug the USB stick first")
+        if self.network:
+            raise VMError("unplug the network adapter first: cicvm net unplug")
+
     def status(self) -> dict:
         engine = self._engine
         if self.state == "ready" and engine and not engine.alive:
             self.state, self.error = "failed", engine.last_words() or "the engine stopped"
         status = {"name": self.name, "state": self.state, "error": self.error, "task": self.task,
-                  "snapshot": self.loaded, "warp": self.warp, "paused": self.paused, "usb": self.stick}
+                  "snapshot": self.loaded, "warp": self.warp, "paused": self.paused, "usb": self.stick,
+                  "network": self.network}
         if engine and engine.alive:
             status |= engine.usage()
             status["uptime"] = round(time.monotonic() - self._started)
@@ -154,16 +169,19 @@ class VM:
                 self._shutdown()
 
     def _launch(self, steady: bool = False, flash: Path | None = None) -> None:
-        shutil.rmtree(self.rundir, ignore_errors=True)
-        self.rundir.mkdir(parents=True, exist_ok=True)
-        self.knob = Knob()
-        self._engine = Engine(self.paths, self.rundir, self.knob.in_port, self.knob.out_port, steady, flash)
-        self.display = Display(self.rundir / FRAME)
-        self._gps = Gps(self._engine.gps_port)
-        self._shell: Shell | None = None
+        with self._power:
+            if self._stopped:
+                raise VMError(f"{self.name} was stopped")
+            shutil.rmtree(self.rundir, ignore_errors=True)
+            self.rundir.mkdir(parents=True, exist_ok=True)
+            self.knob = Knob()
+            self._engine = Engine(self.paths, self.rundir, self.knob.in_port, self.knob.out_port, steady, flash)
+            self.display = Display(self.rundir / FRAME)
+            self._gps = Gps(self._engine.gps_port)
+            self._shell: Shell | None = None
         self.launches += 1
-        self._started, self._sticks = time.monotonic(), 0
-        self.stick, self.loaded, self.warp, self.paused = None, "", False, False
+        self._started, self._sticks, self._adapters = time.monotonic(), 0, 0
+        self.stick, self.network, self.loaded, self.warp, self.paused = None, None, "", False, False
 
     def _await_ready(self) -> None:
         engine = self._engine
@@ -207,8 +225,7 @@ class VM:
         """Cut the power and boot again. The flash and the EEPROM keep their contents."""
         with self.reserve("reboot"):
             self._require()
-            if self.stick:
-                raise VMError("unplug the USB stick first")
+            self._require_nothing_plugged()
             with contextlib.suppress(ShellError):
                 self._shell.run("sync", 10)
             flash = self.paths.home / "run" / f"{self.name}.flash"
@@ -249,19 +266,23 @@ class VM:
         raise VMError("the flash is busy")
 
     def stop(self) -> None:
-        # Does not wait for the lock: stopping must work while something else hangs.
-        self.state, self.error = "off", ""
-        self._shutdown()
+        """For good: the fleet makes a new VM for the next start."""
+        # Does not wait for the operation in progress: stopping must work while it hangs.
+        with self._power:
+            self._stopped = True
+            self.state, self.error = "off", ""
+            self._shutdown()
 
     def _shutdown(self) -> None:
-        if self._engine is None:
+        engine = self._engine
+        if engine is None:
             return
-        self._engine.stop()
+        engine.stop()
         self._gps.close()
         self.knob.close()
         if self._shell:
             self._shell.close()
-        self._engine, self.stick, self.loaded = None, None, ""
+        self._engine, self.stick, self.network, self.loaded = None, None, None, ""
 
     def pause(self) -> None:
         """Freeze the guest and its clock. The next operation resumes it."""
@@ -311,28 +332,36 @@ class VM:
         """Keep the whole machine under `name`, usable by every VM."""
         with self.reserve(f"snapshot {name}"):
             self._require()
-            if self.stick:
-                raise VMError("unplug the USB stick first")
-            self._baseline = self._storage()
-            self._write_snapshot(self._snapshot_file(name))
+            self._require_nothing_plugged()
+            if name == READY_SNAPSHOT:
+                raise VMError(f"{name} is the state every VM starts from: choose another name")
+            target = self._snapshot_file(name)
+            previous, self._baseline = self._baseline, self._storage()
+            try:
+                self._write_snapshot(target)
+            except Exception:
+                self._baseline = previous
+                raise
 
     def _write_snapshot(self, target: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_name(f"{target.stem}.{self.name}.tmp")
+        self.loaded = ""        # what the engine holds in memory changes now
         monitor = self._engine.monitor
         self._shell.drain()
         monitor.checked("cic_snap save")
         self._saved_knob = self.knob.state
         monitor.checked(f"cic_snap write {partial.as_posix()}")
-        target.with_suffix(".json").write_text(json.dumps({"knob": self._saved_knob, "storage": self._baseline}))
-        partial.replace(target)
+        beside = json.dumps({"knob": self._saved_knob, "storage": self._baseline})
+        with SNAPSHOT_FILES:
+            partial.replace(target)
+            target.with_suffix(".json").write_text(beside)
         self.loaded = target.stem
 
     def restore(self, name: str) -> None:
         with self.reserve(f"restore {name}"):
             self._require()
-            if self.stick:
-                raise VMError("unplug the USB stick first")
+            self._require_nothing_plugged()
             if name == self.loaded:
                 self._engine.monitor.checked("cic_snap load")
                 self.knob.state = self._saved_knob
@@ -348,16 +377,21 @@ class VM:
         self.loaded = file.stem
 
     def _load_file(self, file: Path) -> None:
-        self._engine.monitor.checked(f"cic_snap read {file.as_posix()}")
-        beside = json.loads(file.with_suffix(".json").read_text())
+        with SNAPSHOT_FILES:
+            try:
+                beside = json.loads(file.with_suffix(".json").read_text())
+            except (OSError, ValueError) as e:
+                raise VMError(f"the snapshot {file.stem} is damaged: {e}") from e
+            self.loaded = ""
+            self._engine.monitor.checked(f"cic_snap read {file.as_posix()}")
         self._saved_knob, self._baseline = tuple(beside["knob"]), beside.get("storage")
         self.knob.state = self._saved_knob
 
     def _storage(self) -> dict:
         try:
-            listing, _ = self._shell.run(storage.LIST)
+            listing = self._sh(storage.LIST)
         except LostOutput:
-            listing, _ = self._shell.run(storage.LIST)
+            listing = self._sh(storage.LIST)
         return {"files": storage.parse(listing),
                 "eeprom": self._read_eeprom(0, EEPROM_SIZE).hex()}
 
@@ -405,12 +439,15 @@ class VM:
             engine.monitor(f"drive_add 0 if=none,id={drive},file={image.as_posix()},format=raw")
             engine.monitor(f"device_add usb-storage,id={device},drive={drive}")
             deadline = time.monotonic() + STICK_TIMEOUT
-            while not (new := self._mounts() - before):
-                if time.monotonic() > deadline:
-                    engine.monitor(f"device_del {device}")
-                    engine.monitor(f"drive_del {drive}")
-                    raise VMError("the CIC did not mount the USB stick")
-                time.sleep(0.5)
+            try:
+                while not (new := self._mounts() - before):
+                    if time.monotonic() > deadline:
+                        raise VMError("the CIC did not mount the USB stick")
+                    time.sleep(0.5)
+            except Exception:
+                engine.monitor(f"device_del {device}")
+                engine.monitor(f"drive_del {drive}")
+                raise
             self.stick = {"source": str(source), "image": str(image), "mount": new.pop()}
             if usb0:
                 self._sh(f"rm -f /fs/usb0; ln -sP {self.stick['mount']} /fs/usb0")
@@ -425,12 +462,81 @@ class VM:
             engine = self._require()
             if not self.stick:
                 raise VMError("no USB stick is plugged in")
-            self._shell.run(f"cd /; sync; umount {self.stick['mount']}")
+            self._sh(f"cd /; sync; umount {self.stick['mount']}")
             engine.monitor(f"device_del stick{self._sticks}")
             time.sleep(1.5)     # the guest has to notice before the drive goes away
             engine.monitor(f"drive_del drive{self._sticks}")
             self.last_image = Path(self.stick["image"])
             self.stick = None
+
+    # ---- network
+
+    def connect(self, ports: list[tuple[int, int]] = ()) -> dict:
+        """Plug a USB Ethernet adapter on a private network. `ports`: (port of this computer or 0, port of the CIC)."""
+        with self.reserve("net plug"):
+            self._require()
+            if self.network:
+                raise VMError("the network adapter is already plugged in")
+            self._adapters += 1
+            before = self._interfaces()
+            try:
+                self._attach(f"netdev_add user,id=net{self._adapters},restrict=on,ipv6=off")
+                for host, guest in ports:
+                    self._attach(f"hostfwd_add net{self._adapters} tcp:127.0.0.1:{host}-{GUEST_IP}:{guest}")
+                self._attach(f"device_add usb-asix,id=nic{self._adapters},netdev=net{self._adapters}")
+                deadline = time.monotonic() + ADAPTER_TIMEOUT
+                # The driver refuses to start until the USB stack has seen the adapter.
+                while self._shell.run(f"mount -Tio-net {ADAPTER_DRIVER}")[1]:
+                    self._wait_for_adapter(deadline)
+                while not (new := self._interfaces() - before):
+                    self._wait_for_adapter(deadline)
+                interface = new.pop()
+                self._sh(f"ifconfig {interface} {GUEST_IP} netmask 255.255.255.0 up")
+            except Exception:
+                self._detach_network()
+                raise
+            forwards = re.findall(rf"HOST_FORWARD\]\s+\S+\s+127\.0\.0\.1\s+(\d+)\s+{re.escape(GUEST_IP)}\s+(\d+)",
+                                  self._engine.monitor("info usernet"))
+            self._start_servers({guest for _, guest in ports})
+            self.network = {"interface": interface, "address": GUEST_IP,
+                            "ports": {int(guest): int(host) for host, guest in sorted(forwards)}}
+            return self.network
+
+    @staticmethod
+    def _wait_for_adapter(deadline: float) -> None:
+        if time.monotonic() > deadline:
+            raise VMError("the CIC did not recognize the network adapter")
+        time.sleep(0.5)
+
+    def _start_servers(self, ports: set[int]) -> None:
+        """The CIC has an FTP and a Telnet server, but does not start them."""
+        if ports & {FTP, TELNET}:
+            running = self._sh("pidin ar")
+            if TELNET in ports and "devc-pty" not in running:
+                self._sh("devc-pty -n 8")
+            if "inetd" not in running:
+                self._sh("inetd")
+
+    def disconnect(self) -> None:
+        with self.reserve("net unplug"):
+            self._require()
+            if not self.network:
+                raise VMError("no network adapter is plugged in")
+            self._detach_network()
+            self.network = None
+
+    def _attach(self, command: str) -> None:
+        """For the QEMU commands that only talk when they fail."""
+        if reply := self._engine.monitor(command):
+            raise VMError(reply.splitlines()[-1])
+
+    def _interfaces(self) -> set[str]:
+        return set(re.findall(r"^(en\d+):", self._sh("ifconfig -a"), re.M))
+
+    def _detach_network(self) -> None:
+        self._engine.monitor(f"device_del nic{self._adapters}")
+        time.sleep(1.5)         # the guest has to notice before the network goes away
+        self._engine.monitor(f"netdev_del net{self._adapters}")
 
     def stick_image(self) -> fat.Image:
         if self.stick:
