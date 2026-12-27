@@ -50,7 +50,7 @@ The last job of a start, `check_metrics.sh`, writes to the terminal of the root 
 In an MSYS2 MINGW64 shell:
 
 ```sh
-pacman -S --needed base-devel git mingw-w64-x86_64-{toolchain,glib2,pixman,ninja,python}
+pacman -S --needed base-devel git mingw-w64-x86_64-{toolchain,glib2,pixman,ninja,python,python-setuptools,python-wheel}
 engine/build.sh
 ```
 
