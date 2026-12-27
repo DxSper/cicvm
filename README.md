@@ -7,7 +7,7 @@
 [![Stars](https://img.shields.io/github/stars/DxSper/cicvm)](https://github.com/DxSper/cicvm/stargazers)
 [![License](https://img.shields.io/badge/license-GPL--2.0--or--later-blue)](LICENSE)
 
-Runs the BMW CIC head unit (QNX 6.3, SH7785) in a virtual machine, and lets you script it from a terminal.
+The CIC is the computer behind the iDrive screen of BMWs built around 2008 to 2013. cicvm runs its original software (QNX 6.3 on an SH7785) in a virtual machine on your PC, so you can develop and test for it without the car, from a window or a terminal.
 
 ![The cicvm interface](docs/images/interface.png)
 
@@ -23,7 +23,7 @@ Runs the BMW CIC head unit (QNX 6.3, SH7785) in a virtual machine, and lets you 
 You need Windows 10 or later, a 64-bit processor with AVX2, Python 3.11 and two images, `ifs.bin` and `flash.img`. Build the images with [IDEmu](https://github.com/herrbimmer/IDEmu) from software you are entitled to use: it writes them to its `cic` folder. None is distributed here.
 
 ```sh
-pip install https://github.com/DxSper/cicvm/releases/download/v1.0.2/cicvm-1.0.2-py3-none-any.whl
+pip install https://github.com/DxSper/cicvm/releases/download/v1.0.3/cicvm-1.0.3-py3-none-any.whl
 cicvm setup path/to/IDEmu/cic
 ```
 

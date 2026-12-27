@@ -112,7 +112,8 @@ function renderVms(vms) {
     const button = element("button", "", { onclick: () => { location.search = `vm=${vm.name}`; } });
     button.ariaCurrent = vm.name === name;
     button.append(element("span", "", { className: `dot ${vm.state}`, title: STATES[vm.state] }), vm.name,
-      element("small", vm.state === "ready" ? `${Math.round(vm.cores * 100)}%` : ""));
+      element("small", vm.state === "ready" ? `CPU ${Math.round(vm.cores * 100)}%` : "",
+        { title: "100% is one processor core" }));
     const item = document.createElement("li");
     item.append(button);
     return item;
@@ -164,19 +165,26 @@ $("#log").onscroll = ({ target }) => {
 };
 $("#follow").onclick = () => { $("#log").scrollTop = $("#log").scrollHeight; };
 
-for (const tab of document.querySelectorAll("[role=tab]")) {
-  tab.onclick = () => {
-    for (const other of document.querySelectorAll("[role=tab]")) {
-      other.ariaSelected = other === tab;
-      $(`#${other.dataset.panel}`).hidden = other !== tab;
-    }
-    const log = tab.dataset.panel === "log";
-    $("#filter").hidden = !log;
-    $("#follow").hidden = !log || following;
-    if (log && following) $("#log").scrollTop = $("#log").scrollHeight;
-    if (tab.dataset.panel === "terminal") $("#prompt input").focus();
-  };
+const tabs = [...document.querySelectorAll("[role=tab]")];
+
+/** Opens one panel, or none, and remembers it. */
+function show(panel) {
+  localStorage.setItem("panel", panel);
+  for (const tab of tabs) {
+    tab.ariaSelected = tab.dataset.panel === panel;
+    $(`#${tab.dataset.panel}`).hidden = tab.dataset.panel !== panel;
+  }
+  const log = panel === "log";
+  $(".work").classList.toggle("closed", !panel);
+  $("#hide").hidden = !panel;
+  $("#filter").hidden = !log;
+  $("#follow").hidden = !log || following;
+  if (log && following) $("#log").scrollTop = $("#log").scrollHeight;
+  if (panel === "terminal") $("#prompt input").focus();
 }
+
+for (const tab of tabs) tab.onclick = () => show(tab.ariaSelected === "true" ? "" : tab.dataset.panel);
+$("#hide").onclick = () => show("");
 
 // ---- terminal
 
@@ -336,6 +344,8 @@ $("#screen").onkeydown = event => {
   send({ key });
 };
 
+const remembered = localStorage.getItem("panel");
+if (tabs.some(tab => tab.dataset.panel === remembered)) show(remembered);
 render();
 loadSnapshots();
 connect();

@@ -34,17 +34,18 @@
     <progress id="progress" max="1" hidden></progress>
   </div>
 
-  <section class="work">
+  <section class="work closed">
     <header>
       <div role="tablist">
-        <button role="tab" data-panel="log" aria-selected="true">Log</button>
+        <button role="tab" data-panel="log" aria-selected="false">Log</button>
         <button role="tab" data-panel="terminal" aria-selected="false">Terminal</button>
         <button role="tab" data-panel="activity" aria-selected="false">Activity</button>
       </div>
       <button id="follow" hidden>Jump to latest</button>
-      <input id="filter" type="search" placeholder="Filter log" aria-label="Filter log" spellcheck="false">
+      <input id="filter" type="search" placeholder="Filter log" aria-label="Filter log" spellcheck="false" hidden>
+      <button id="hide" hidden>Hide</button>
     </header>
-    <div id="log" role="tabpanel" tabindex="0"></div>
+    <div id="log" role="tabpanel" tabindex="0" hidden></div>
     <div id="terminal" role="tabpanel" hidden>
       <div id="output"></div>
       <form id="prompt"><span>#</span><input name="command" aria-label="Command for the root shell of the CIC" autocomplete="off" autocapitalize="off" spellcheck="false"></form>
