@@ -34,6 +34,7 @@ The last job of a start, `check_metrics.sh`, writes to the terminal of the root 
 ## Known limits
 
 - When the computer is too slow, QEMU merges timer ticks and the guest's clock falls behind.
+- VMs run at a low priority, to leave the computer usable. When other programs take all of the processor, a command can wait for tens of seconds.
 
 ## Monitor commands
 

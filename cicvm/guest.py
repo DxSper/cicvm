@@ -7,7 +7,11 @@ import socket
 import threading
 import time
 
+import psutil
+
 from .engine import connect
+
+BUSY = 0.9                      # host load above which VMs, of low priority, wait
 
 
 class ShellError(RuntimeError):
@@ -15,9 +19,16 @@ class ShellError(RuntimeError):
 
 
 class CommandTimeout(ShellError):
-    def __init__(self, command: str, output: str):
-        super().__init__(f"no end after the time limit: {command}")
+    def __init__(self, command: str, output: str, load: float):
+        busy = f" (the computer was {load:.0%} busy, which slows the VM)" if load > BUSY else ""
+        super().__init__(f"no end after the time limit: {command}{busy}")
         self.output = output
+
+
+def _host_load(before, after) -> float:
+    """Share of the processor in use between two psutil.cpu_times()."""
+    total = after.user + after.system + after.idle - before.user - before.system - before.idle
+    return 1 - (after.idle - before.idle) / total if total > 0 else 0.0
 
 
 class Shell:
@@ -39,13 +50,15 @@ class Shell:
         echo = b"_E''%d_$?_" % self._count
         end = re.compile(rb"_E%d_(\d+)_" % self._count)
         self.drain()
+        before = psutil.cpu_times()
         self._socket.sendall(command.encode() + b"; echo " + echo + b"\n")
         data, deadline = b"", time.monotonic() + timeout
         while not (match := end.search(data)):
             left = deadline - time.monotonic()
             if left <= 0:
                 self._socket.sendall(self.INTERRUPT)
-                raise CommandTimeout(command, self._clean(data, echo))
+                raise CommandTimeout(command, self._clean(data, echo),
+                                     _host_load(before, psutil.cpu_times()))
             self._socket.settimeout(left)
             try:
                 chunk = self._socket.recv(65536)

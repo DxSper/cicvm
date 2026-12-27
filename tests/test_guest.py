@@ -1,11 +1,12 @@
 import contextlib
 import socket
 import threading
+from types import SimpleNamespace
 
 import pytest
 
 from cicvm.console import SETTLED, Console
-from cicvm.guest import CommandTimeout, Shell, ShellError
+from cicvm.guest import CommandTimeout, Shell, ShellError, _host_load
 from cicvm.knob import KEYS, Knob
 
 
@@ -42,6 +43,14 @@ def test_output_and_status(ksh):
     assert shell.run("uname -s", 5) == ("QNX\n", 0)
     assert shell.run("cat nothing", 5) == ("cat: nothing: No such file\n", 1)
     assert shell.run("echo -n abc", 5) == ("abc", 0)
+
+
+@pytest.mark.parametrize(("idle", "blamed"), [(5, True), (50, False)])
+def test_timeout_names_a_busy_computer(idle, blamed):
+    before = SimpleNamespace(user=10, system=10, idle=10)
+    after = SimpleNamespace(user=10 + 90 - idle, system=20, idle=10 + idle)
+    message = str(CommandTimeout("ls", "", _host_load(before, after)))
+    assert ("95% busy" in message) == blamed
 
 
 def test_timeout(ksh):
