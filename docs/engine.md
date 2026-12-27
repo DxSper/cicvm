@@ -13,7 +13,7 @@ The engine is QEMU 11.1.2 for SH-4 with a CIC board. `engine/overlay` holds new 
 
 ## What makes it fast
 
-**Address spaces.** QNX passes messages between processes, so it switches address space thousands of times a second. QEMU drops its host translation tables on each switch. Here the tables of recent address spaces are set aside and swapped back in. Translated code does not depend on the address space, so it is never duplicated.
+**Address spaces.** QNX passes messages between processes, so it switches address space thousands of times a second. QEMU drops its host translation tables on each switch. Here the tables of recent address spaces are set aside and swapped back in. Translated code does not depend on the address space, so it is never duplicated. One address can lead to a different page in each set of tables, so a page is marked as written by its physical address, not its virtual one.
 
 **Idle.** The CIC kernel has no sleep instruction: its idle thread loops on a kernel call. The processor sleeps after 100 uninterrupted passes. Sleeping at once would delay work that the kernel finishes from this loop.
 
@@ -34,7 +34,6 @@ The last job of a start, `check_metrics.sh`, writes to the terminal of the root 
 ## Known limits
 
 - When the computer is too slow, QEMU merges timer ticks and the guest's clock falls behind.
-- `libc` on the CIC has a race: its resource manager can use a connection before it is filled in. `devc-sersci`, the driver of the shell, very rarely crashes from it. `cicvm sh` then fails with a message; load a snapshot or reboot.
 
 ## Monitor commands
 
