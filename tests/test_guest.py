@@ -25,7 +25,7 @@ def ksh():
                 if command not in replies:
                     continue
                 output, status = replies[command]
-                marker = echo.strip().replace("''", "").replace("$?", str(status))
+                marker = echo.partition(" || ")[0].replace("''", "").replace("$?", str(status))
                 connection.sendall(f"{output}{marker}\r\n# ".encode())
 
     threading.Thread(target=serve, daemon=True).start()
@@ -63,6 +63,13 @@ def test_driver_crash_is_reported_at_once(ksh):
     replies["cat"] = ("Process 2 (devc-sersci) terminated SIGSEGV code=1\r\n", 0)
     with pytest.raises(ShellError, match="serial driver crashed"):
         shell.run("cat", 5)
+
+
+def test_lost_output_is_reported_at_once(ksh):
+    shell, replies = ksh
+    replies["ls"] = ("_L1_\r\n", 0)
+    with pytest.raises(ShellError, match="lost the output of: ls"):
+        shell.run("ls", 5)
 
 
 def test_one_line_only(ksh):

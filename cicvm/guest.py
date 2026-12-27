@@ -49,9 +49,12 @@ class Shell:
         # Quotes split the marker in the typed line, so that its echo cannot match.
         echo = b"_E''%d_$?_" % self._count
         end = re.compile(rb"_E%d_(\d+)_" % self._count)
+        # On a busy computer ksh can lose its standard output: say so on the other one, and restore it.
+        lost = b"_L%d_" % self._count
+        rescue = b" || { echo _L''%d_ >&2; exec >&2; }" % self._count
         self.drain()
         before = psutil.cpu_times()
-        self._socket.sendall(command.encode() + b"; echo " + echo + b"\n")
+        self._socket.sendall(command.encode() + b"; echo " + echo + rescue + b"\n")
         data, deadline = b"", time.monotonic() + timeout
         while not (match := end.search(data)):
             left = deadline - time.monotonic()
@@ -67,6 +70,8 @@ class Shell:
             if not chunk:
                 raise ShellError("the VM closed its shell")
             data += chunk
+            if lost in data:
+                raise ShellError(f"the CIC's shell lost the output of: {command} (it works again)")
             if self.DRIVER_CRASH.search(data):
                 raise ShellError("the CIC's serial driver crashed: load a snapshot or reboot")
         return self._clean(data[:match.start()], echo), int(match[1])
