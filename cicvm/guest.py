@@ -18,6 +18,10 @@ class ShellError(RuntimeError):
     pass
 
 
+class LostOutput(ShellError):
+    """The command ran, but what it printed is gone."""
+
+
 class CommandTimeout(ShellError):
     def __init__(self, command: str, output: str, load: float):
         busy = f" (the computer was {load:.0%} busy, which slows the VM)" if load > BUSY else ""
@@ -36,7 +40,8 @@ class Shell:
 
     INTERRUPT = b"\x03"
     # ksh is back at its prompt without having run the command.
-    REFUSED = re.compile(rb"(syntax error: [^\r\n]*)\r*\n# $")
+    REFUSED = re.compile(rb"syntax error: [^\r\n]*\r*\n# $")
+    REASON = re.compile(rb"syntax error: [^\r\n]*")
     DRIVER_CRASH = re.compile(rb"\(devc-sersci\) terminated")
 
     def __init__(self, port: int):
@@ -72,9 +77,9 @@ class Shell:
                 raise ShellError("the VM closed its shell")
             data += chunk
             if lost in data:
-                raise ShellError(f"the CIC's shell lost the output of: {command} (it works again)")
-            if refused := self.REFUSED.search(data.partition(echo)[2]):
-                raise ShellError(refused[1].decode("latin-1"))
+                raise LostOutput(f"the CIC's shell lost the output of: {command} (it works again)")
+            if self.REFUSED.search(data.partition(echo)[2]):
+                raise ShellError(self.REASON.search(data)[0].decode("latin-1"))
             if self.DRIVER_CRASH.search(data):
                 raise ShellError("the CIC's serial driver crashed: load a snapshot or reboot")
         return self._clean(data[:match.start()], echo), int(match[1])

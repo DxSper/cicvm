@@ -32,6 +32,22 @@ cicvm snap load clean                   # next run starts from the same state
 
 `snap load` restores memory, CPU, devices, flash and EEPROM. Snapshots are shared by all VMs. They belong to one engine and firmware: with another, take them again. `cicvm snap prune` then deletes the old ones.
 
+## What did my installer change?
+
+```sh
+cicvm snap load clean
+cicvm sh "ksh /mnt/umass00100t6/install.sh"
+cicvm changes
+```
+
+```
++ /mnt/HBpersistence/app/start.sh
+~ /mnt/HBpersistence/normal/settings
+~ eeprom 0x0120-0x0127
+```
+
+`changes` compares the flash and the EEPROM with the last snapshot saved or loaded, also after a `reboot`. The CIC writes some files of its own. A file counts as changed when its size, mode or date differs. The CIC gives dates to the minute, so a rewrite of the same size within the same minute is not seen.
+
 ## Waiting for the log without missing a line
 
 `wait` only sees lines written after it starts. To catch something an action triggers, note the offset first:

@@ -10,11 +10,11 @@ import threading
 import time
 from pathlib import Path
 
-from . import fat
+from . import fat, storage
 from .console import READY, SETTLED, Console
 from .display import Display
 from .engine import FRAME, LOG, Engine
-from .guest import CommandTimeout, Gps, Shell, ShellError
+from .guest import CommandTimeout, Gps, LostOutput, Shell, ShellError
 from .knob import Knob
 from .paths import Paths
 
@@ -69,6 +69,7 @@ class VM:
         self._engine: Engine | None = None
         self._lock = threading.RLock()
         self._saved_knob = (0, 0)
+        self._baseline: dict | None = None      # flash and EEPROM at the last snapshot
 
     # ---- state
 
@@ -124,6 +125,7 @@ class VM:
                 ready = self._snapshot_file(READY_SNAPSHOT)
                 if cold or not ready.is_file():
                     self._boot()
+                    self._baseline = self._storage()
                     self._write_snapshot(ready)
                     self._shutdown()
                 self._launch()
@@ -311,6 +313,7 @@ class VM:
             self._require()
             if self.stick:
                 raise VMError("unplug the USB stick first")
+            self._baseline = self._storage()
             self._write_snapshot(self._snapshot_file(name))
 
     def _write_snapshot(self, target: Path) -> None:
@@ -321,7 +324,7 @@ class VM:
         monitor.checked("cic_snap save")
         self._saved_knob = self.knob.state
         monitor.checked(f"cic_snap write {partial.as_posix()}")
-        target.with_suffix(".json").write_text(json.dumps({"knob": self._saved_knob}))
+        target.with_suffix(".json").write_text(json.dumps({"knob": self._saved_knob, "storage": self._baseline}))
         partial.replace(target)
         self.loaded = target.stem
 
@@ -346,8 +349,27 @@ class VM:
 
     def _load_file(self, file: Path) -> None:
         self._engine.monitor.checked(f"cic_snap read {file.as_posix()}")
-        self._saved_knob = tuple(json.loads(file.with_suffix(".json").read_text())["knob"])
+        beside = json.loads(file.with_suffix(".json").read_text())
+        self._saved_knob, self._baseline = tuple(beside["knob"]), beside.get("storage")
         self.knob.state = self._saved_knob
+
+    def _storage(self) -> dict:
+        try:
+            listing, _ = self._shell.run(storage.LIST)
+        except LostOutput:
+            listing, _ = self._shell.run(storage.LIST)
+        return {"files": storage.parse(listing),
+                "eeprom": self._read_eeprom(0, EEPROM_SIZE).hex()}
+
+    def changes(self) -> dict[str, list]:
+        """Files of the flash and EEPROM ranges that differ from the last snapshot saved or loaded."""
+        with self.reserve("changes"):
+            self._require()
+            if self._baseline is None:
+                raise VMError("this snapshot was made by an older cicvm: save a new one first")
+            now = self._storage()
+            return storage.compare(self._baseline["files"], now["files"]) | {
+                "eeprom": storage.ranges(bytes.fromhex(self._baseline["eeprom"]), bytes.fromhex(now["eeprom"]))}
 
     def delete_snapshot(self, name: str) -> None:
         file = self._snapshot_file(name)
@@ -421,7 +443,11 @@ class VM:
 
     def eeprom_read(self, address: int, length: int) -> bytes:
         self._check_range(address, length)
-        reply = self._require().monitor.checked(f"cic_e2p get {address:#x} {length}")
+        self._require()
+        return self._read_eeprom(address, length)
+
+    def _read_eeprom(self, address: int, length: int) -> bytes:
+        reply = self._engine.monitor.checked(f"cic_e2p get {address:#x} {length}")
         return bytes.fromhex(reply.rsplit(" ", 1)[1])
 
     def eeprom_write(self, address: int, data: bytes) -> None:

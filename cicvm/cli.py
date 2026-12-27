@@ -156,6 +156,14 @@ def sh(vm: Client, args) -> int:
     return status
 
 
+def changes(vm: Client, args) -> None:
+    found = vm.changes()
+    lines = [f"{sign} {path}" for kind, sign in (("added", "+"), ("changed", "~"), ("removed", "-"))
+             for path in found[kind]]
+    lines += [f"~ eeprom 0x{first:04x}-0x{last:04x}" for first, last in found["eeprom"]]
+    emit(args, found, "\n".join(lines) or "no change")
+
+
 def console(vm: Client, args) -> None:
     print(f"Root shell of {vm.vm}. Ctrl+Z then Enter, or 'exit', to leave." if os.name == "nt"
           else f"Root shell of {vm.vm}. Ctrl+D or 'exit' to leave.")
@@ -339,6 +347,7 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("command", nargs=argparse.REMAINDER, help="read from standard input when absent")
     c = add(commands, "console", console, "open the guest's root shell")
     c.add_argument("-t", "--timeout", type=float, default=60, metavar="S", help="limit for each command")
+    add(commands, "changes", changes, "list what changed in the flash and EEPROM since the last snapshot")
     c = add(commands, "log", log, "print the system log")
     c.add_argument("-f", "--follow", action="store_true")
     c.add_argument("-g", "--grep", metavar="REGEX")

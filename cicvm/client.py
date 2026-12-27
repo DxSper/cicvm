@@ -127,6 +127,10 @@ class Client:
         reply = self._vm("POST", "/run", {"command": command, "timeout": timeout})
         return reply["output"], reply["status"]
 
+    def changes(self) -> dict[str, list]:
+        """What differs in the flash and EEPROM from the last snapshot saved or loaded."""
+        return self._vm("GET", "/changes")
+
     def log(self, start: int = 0) -> tuple[str, int]:
         reply = self._vm("GET", "/log", **{"from": start})
         return reply["text"], reply["offset"]

@@ -187,6 +187,12 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
             event["detail"] = f"status {code}" if code else ""
         return {"output": output, "status": code}
 
+    @app.get("/api/vms/{name}/changes", tags=["guest"])
+    def changes(name: str, agent: Agent = "") -> dict:
+        """Files of the flash and EEPROM ranges that differ from the last snapshot saved or loaded."""
+        with do(name, agent, "changes"):
+            return fleet.get(name).changes()
+
     @app.get("/api/vms/{name}/log", tags=["guest"])
     def log(name: str, start: Annotated[int, Query(alias="from")] = 0) -> dict:
         text, offset = fleet.get(name).console.read(start)
