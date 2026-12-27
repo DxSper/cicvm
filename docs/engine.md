@@ -37,6 +37,7 @@ The last job of a start, `check_metrics.sh`, writes to the terminal of the root 
 - When the computer is too slow, QEMU merges timer ticks and the guest's clock falls behind.
 - VMs run at a low priority, to leave the computer usable. When other programs take all of the processor, a command can wait for tens of seconds.
 - The CIC's shell sometimes loses its standard output, about once in 1000 long pipelines, more often on a busy computer. This is a race in the CIC's own software: `dup2` in its `libc` closes the target before copying, a signal such as the end of a child can interrupt it in between, and `ksh` ignores the error. `cicvm sh` fails at once and restores the shell; a script run by the CIC gets no such help.
+- The CIC's images start two flash drivers on the same chip, and neither sees what the other writes. Once `/mnt/HBpersistence` is about two thirds full, the CIC can report `Corrupted file system detected`. Load a snapshot to go back to a sound flash.
 
 ## Monitor commands
 
