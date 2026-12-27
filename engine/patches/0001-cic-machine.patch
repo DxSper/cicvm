@@ -1,0 +1,215 @@
+--- a/hw/sh4/Kconfig
++++ b/hw/sh4/Kconfig
+@@ -18,3 +18,13 @@
+     select SH_INTC
+     select SH_SCI
+     select SH_TIMER
++
++config CIC
++    bool
++    default y
++    depends on SH4
++    select SH_INTC
++    select SH_SCI
++    select SH_TIMER
++    select UNIMP
++    select PCI
+--- a/hw/sh4/meson.build
++++ b/hw/sh4/meson.build
+@@ -5,4 +5,5 @@
+ ))
+ sh4_ss.add(when: 'CONFIG_R2D', if_true: files('r2d.c'))
+ 
++sh4_ss.add(when: 'CONFIG_CIC', if_true: files('cic.c', 'cic_soc.c', 'cic_scif.c', 'cic_pci.c', 'cic_snap.c', 'cic_idle.c'))
+ hw_arch += {'sh4': sh4_ss}
+--- a/hmp-commands.hx
++++ b/hmp-commands.hx
+@@ -654,6 +654,58 @@
+ ERST
+ 
+     {
++        .name       = "cic_snap",
++        .args_type  = "op:s,arg:S?",
++        .params     = "save|load|verify|write|read|info [file]",
++        .help       = "CIC machine snapshot, in memory or in a file",
++        .cmd        = hmp_cic_snap,
++    },
++
++SRST
++``cic_snap``
++  Save, restore or check an in-memory snapshot of the CIC machine.
++ERST
++
++    {
++        .name       = "cic_warp",
++        .args_type  = "on:b",
++        .params     = "on|off",
++        .help       = "skip the virtual time the guest spends idle",
++        .cmd        = hmp_cic_warp,
++    },
++
++SRST
++``cic_warp`` *on|off*
++  Move the virtual clock to the next timer whenever the CIC is idle.
++ERST
++
++    {
++        .name       = "cic_stats",
++        .args_type  = "",
++        .params     = "",
++        .help       = "CIC engine counters",
++        .cmd        = hmp_cic_stats,
++    },
++
++SRST
++``cic_stats``
++  Show the engine counters.
++ERST
++
++    {
++        .name       = "cic_e2p",
++        .args_type  = "op:s,arg:S?",
++        .params     = "arm|get|set|trace|status [args]",
++        .help       = "CIC coding EEPROM: faults, contents, operation trace",
++        .cmd        = hmp_cic_e2p,
++    },
++
++SRST
++``cic_e2p``
++  Control the emulated coding EEPROM of the CIC machine.
++ERST
++
++    {
+         .name       = "system_reset",
+         .args_type  = "",
+         .params     = "",
+--- a/include/monitor/hmp.h
++++ b/include/monitor/hmp.h
+@@ -59,6 +59,10 @@
+ void hmp_stop(Monitor *mon, const QDict *qdict);
+ void hmp_sync_profile(Monitor *mon, const QDict *qdict);
+ void hmp_system_reset(Monitor *mon, const QDict *qdict);
++void hmp_cic_snap(Monitor *mon, const QDict *qdict);
++void hmp_cic_e2p(Monitor *mon, const QDict *qdict);
++void hmp_cic_warp(Monitor *mon, const QDict *qdict);
++void hmp_cic_stats(Monitor *mon, const QDict *qdict);
+ void hmp_system_powerdown(Monitor *mon, const QDict *qdict);
+ void hmp_exit_preconfig(Monitor *mon, const QDict *qdict);
+ void hmp_announce_self(Monitor *mon, const QDict *qdict);
+--- a/hw/block/pflash_cfi02.c
++++ b/hw/block/pflash_cfi02.c
+@@ -47,6 +47,7 @@
+ #include "hw/core/sysbus.h"
+ #include "migration/vmstate.h"
+ #include "trace.h"
++#include "hw/sh4/cic_snap.h"
+ 
+ #define PFLASH_LAZY_ROMD_THRESHOLD 42
+ 
+@@ -82,6 +83,7 @@
+     int bypass;
+     int ro;
+     uint8_t cmd;
++    uint8_t ppb_exit;   /* cic: PPB */
+     uint8_t status;
+     /* FIXME: implement array device properties */
+     uint16_t ident0;
+@@ -323,6 +325,9 @@
+         boff = boff >> 2;
+     }
+     switch (pfl->cmd) {
++    case 0xC0: /* cic: PPB, no sector is ever protected */
++        ret = 1;
++        break;
+     default:
+         /* This should never happen : reset state & treat it as a read*/
+         trace_pflash_read_unknown_state(pfl->name, pfl->cmd);
+@@ -393,9 +398,16 @@
+ /* update flash content on disk */
+ static void pflash_update(PFlashCFI02 *pfl, int offset, int size)
+ {
++    memory_region_set_dirty(&pfl->orig_mem, offset, size);      /* cic: snapshots */
+     int offset_end;
+     int ret;
+-    if (pfl->blk) {
++    /* cic: CIC_FLASH_VOLATILE=1 keeps guest writes in RAM, so several VMs can share one image file */
++    static int is_volatile = -1;
++    if (is_volatile < 0) {
++        const char *e = getenv("CIC_FLASH_VOLATILE");
++        is_volatile = e && *e == '1';
++    }
++    if (pfl->blk && !is_volatile) {
+         offset_end = offset + size;
+         /* widen to sector boundaries */
+         offset = QEMU_ALIGN_DOWN(offset, BDRV_SECTOR_SIZE);
+@@ -438,6 +450,11 @@
+ 
+     trace_pflash_io_write(pfl->name, offset, width, value, pfl->wcycle);
+     cmd = value;
++    if (pfl->cmd == 0xC0) { /* cic: PPB, left with 90 then 00 */
++        if (cmd == 0x00 && pfl->ppb_exit) { pfl->ppb_exit = 0; goto reset_flash; }
++        pfl->ppb_exit = (cmd == 0x90);
++        return;
++    }
+     if (pfl->cmd != 0xA0) {
+         /* Reset does nothing during chip erase and sector erase. */
+         if (cmd == 0xF0 && pfl->cmd != 0x10 && pfl->cmd != 0x30) {
+@@ -521,6 +538,9 @@
+         case 0x20:
+             pfl->bypass = 1;
+             goto do_bypass;
++        case 0xC0: /* cic: PPB */
++            pfl->cmd = 0xC0; pfl->wcycle = 0; pfl->ppb_exit = 0;
++            return;
+         case 0x80: /* Erase */
+         case 0x90: /* Autoselect */
+         case 0xA0: /* Program */
+@@ -812,6 +832,20 @@
+     assert(0x0c + pri_ofs < ARRAY_SIZE(pfl->cfi_table));
+ }
+ 
++/* cic: snapshot (the contents are a RAM block; ppb_exit, absent from some builds, only lives between two writes) */
++static void pflash_snap(CicSnapIO *io, void *opaque)
++{
++    PFlashCFI02 *pfl = opaque;
++    CIC_SNAP(io, pfl->wcycle); CIC_SNAP(io, pfl->bypass); CIC_SNAP(io, pfl->cmd);
++    CIC_SNAP(io, pfl->status); CIC_SNAP(io, pfl->rom_mode);
++    CIC_SNAP(io, pfl->read_counter); CIC_SNAP(io, pfl->sectors_to_erase); CIC_SNAP(io, pfl->erase_time_remaining);
++    cic_snap_buf(io, pfl->sector_erase_map, BITS_TO_LONGS(pfl->total_sectors) * sizeof(long));
++    cic_snap_timer(io, &pfl->timer);
++    if (cic_snap_loading(io)) {
++        memory_region_rom_device_set_romd(&pfl->orig_mem, pfl->rom_mode);
++    }
++}
++
+ static void pflash_cfi02_realize(DeviceState *dev, Error **errp)
+ {
+     ERRP_GUARD();
+@@ -925,6 +959,7 @@
+     }
+ 
+     timer_init_ns(&pfl->timer, QEMU_CLOCK_VIRTUAL, pflash_timer, pfl);
++    cic_snap_register(pflash_snap, pfl);
+     pfl->status = 0;
+ 
+     pflash_cfi02_fill_cfi_table(pfl, nb_regions);
+--- a/hw/intc/sh_intc.c
++++ b/hw/intc/sh_intc.c
+@@ -92,11 +92,16 @@
+         struct intc_source *source = &desc->sources[i];
+ 
+         if (source->pending) {
++            /* cic: external IRL interrupts have a fixed priority, taken from the vector */
++            if (source->vect >= 0x200 && source->vect <= 0x3e0 &&
++                ((0xf0 - ((source->vect - 0x200) >> 1)) >> 4) <= imask) {
++                continue;
++            }
+             trace_sh_intc_pending(desc->pending, source->vect);
+             return source->vect;
+         }
+     }
+-    g_assert_not_reached();
++    return -1;
+ }
+ 
+ typedef enum {

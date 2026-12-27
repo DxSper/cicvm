@@ -1,0 +1,27 @@
+name: Engine
+on:
+  push:
+    branches: [main]
+    paths: [engine/**, .github/workflows/engine.yml]
+  pull_request:
+    paths: [engine/**]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run: { shell: "msys2 {0}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: base-devel git zip mingw-w64-x86_64-toolchain mingw-w64-x86_64-glib2 mingw-w64-x86_64-pixman mingw-w64-x86_64-ninja mingw-w64-x86_64-python
+      - run: engine/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cicvm-engine-windows-x64
+          path: engine/dist

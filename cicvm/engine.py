@@ -1,0 +1,177 @@
+"""The QEMU process and its monitor."""
+
+from __future__ import annotations
+
+import contextlib
+import ctypes
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import psutil
+
+from .paths import Paths
+
+LOOPBACK = "127.0.0.1"
+IFS_ADDRESS = 0x08010000
+ENTRY_POINT = 0x880138E0
+LOG, FRAME = "console.log", "frame.rgb"      # in the run directory
+RAM_MB = 384
+JIT_CACHE_MB = 96
+USAGE_INTERVAL = 0.9
+# Ties the guest's clock to the instructions it runs: 4 ns each, idle time skipped.
+STEADY_CLOCK = "shift=2,sleep=off"
+
+
+class EngineError(RuntimeError):
+    pass
+
+
+def free_ports(count: int) -> list[int]:
+    sockets = [socket.create_server((LOOPBACK, 0)) for _ in range(count)]
+    ports = [s.getsockname()[1] for s in sockets]
+    for s in sockets:
+        s.close()
+    return ports
+
+
+def connect(port: int, timeout: float = 15) -> socket.socket:
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            s = socket.create_connection((LOOPBACK, port), 5)
+        except OSError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.1)
+        else:
+            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            return s
+
+
+class Monitor:
+    """QEMU's human monitor. One command at a time."""
+
+    PROMPT = b"(qemu) "
+
+    def __init__(self, port: int):
+        self._socket = connect(port)
+        self._lock = threading.Lock()
+        self._read(15)
+
+    def _read(self, timeout: float) -> bytes:
+        self._socket.settimeout(timeout)
+        data = b""
+        while not data.endswith(self.PROMPT):
+            chunk = self._socket.recv(1 << 20)
+            if not chunk:
+                raise EngineError("the engine closed its monitor")
+            data += chunk
+        return data
+
+    def __call__(self, command: str, timeout: float = 120) -> str:
+        with self._lock:
+            self._socket.sendall(command.encode() + b"\n")
+            reply = self._read(timeout)
+        # Drop the echoed command line and the next prompt.
+        body = reply.split(b"\n", 1)[1][:-len(self.PROMPT)]
+        return body.decode("latin-1").replace("\r", "").strip()
+
+    def checked(self, command: str) -> str:
+        """For the cic_* commands, which report OK or ERROR."""
+        reply = self(command)
+        if f"{command.split()[0]}: OK" not in reply:
+            raise EngineError(reply or f"no reply to {command}")
+        return reply
+
+    def close(self) -> None:
+        self._socket.close()
+
+
+def _kill_with_parent(process: subprocess.Popen) -> None:
+    """A crash of this program must not leave a hidden VM running."""
+    if os.name != "nt":
+        return
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+    job = kernel32.CreateJobObjectW(None, None)
+    # JOBOBJECT_EXTENDED_LIMIT_INFORMATION: LimitFlags follows two 64-bit times.
+    info = (ctypes.c_uint32 * ((144 if sys.maxsize > 2**32 else 112) // 4))()
+    info[4] = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    kernel32.SetInformationJobObject(ctypes.c_void_p(job), 9, info, ctypes.sizeof(info))
+    kernel32.AssignProcessToJobObject(ctypes.c_void_p(job), ctypes.c_void_p(int(process._handle)))
+
+
+class Engine:
+    """One running QEMU. Guest flash writes stay in its memory."""
+
+    def __init__(self, paths: Paths, rundir: Path, knob_in: int, knob_out: int,
+                 steady: bool = False, flash: Path | None = None):
+        self._output = rundir / "engine.log"
+        monitor, self.gps_port, self.shell_port = free_ports(3)
+        serial = "socket,id={id},host=127.0.0.1,port={port},server=on,wait=off"
+        command = [
+            str(paths.engine), "-M", "cic", "-m", str(RAM_MB), "-display", "none",
+            "-accel", f"tcg,tb-size={JIT_CACHE_MB}",
+            "-monitor", f"tcp:{LOOPBACK}:{monitor},server,nowait",
+            "-chardev", serial.format(id="gps", port=self.gps_port), "-serial", "chardev:gps",
+            "-chardev", serial.format(id="shell", port=self.shell_port), "-serial", "chardev:shell",
+            "-serial", f"file:{(rundir / LOG).as_posix()}",
+            "-drive", f"if=pflash,format=raw,file={_quote(flash or paths.flash)}",
+            "-device", f"loader,file={_quote(paths.ifs)},addr={IFS_ADDRESS:#x},force-raw=on",
+            "-device", f"loader,addr={ENTRY_POINT:#x},cpu-num=0",
+        ]
+        if steady:
+            command += ["-icount", STEADY_CLOCK]
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CIC_")}
+        env |= {
+            "CIC_NORESET": "1", "CIC_FLASH_VOLATILE": "1", "CIC_FRAME": str(rundir / FRAME),
+            "CIC_INPUT": f"{LOOPBACK}:{knob_in}", "CIC_OUTPUT": f"{LOOPBACK}:{knob_out}",
+        }
+        flags = 0
+        if os.name == "nt":
+            flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
+        with open(self._output, "wb") as out:
+            self._process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+                                             stdout=out, stderr=out, creationflags=flags)
+        _kill_with_parent(self._process)
+        self._stats = psutil.Process(self._process.pid)
+        self._stats.cpu_percent()
+        self._usage, self._measured = {"cores": 0.0, "memory": 0}, 0.0
+        try:
+            self.monitor = Monitor(monitor)
+        except OSError as e:
+            self.stop()
+            raise EngineError(self.last_words() or str(e)) from e
+
+    @property
+    def alive(self) -> bool:
+        return self._process.poll() is None
+
+    def last_words(self) -> str:
+        lines = self._output.read_text(errors="replace").strip().splitlines()
+        return lines[-1][:300] if lines else ""
+
+    def usage(self) -> dict:
+        """Processor use in cores, memory in MB."""
+        if time.monotonic() - self._measured > USAGE_INTERVAL:
+            self._measured = time.monotonic()
+            with contextlib.suppress(psutil.Error):
+                self._usage = {"cores": round(self._stats.cpu_percent() / 100, 2),
+                               "memory": self._stats.memory_info().rss >> 20}
+        return self._usage
+
+    def stop(self) -> None:
+        if self.alive:
+            self._process.kill()
+        self._process.wait(10)
+        if hasattr(self, "monitor"):
+            self.monitor.close()
+
+
+def _quote(path: Path) -> str:
+    return path.as_posix().replace(",", ",,")

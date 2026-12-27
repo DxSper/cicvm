@@ -1,0 +1,341 @@
+const $ = selector => document.querySelector(selector);
+const name = new URLSearchParams(location.search).get("vm") || "default";
+const LOG_LINES = 5000;
+const DETENT = 15;              // degrees of the dial for one step of the knob
+const STATES = { off: "Off", starting: "Starting", ready: "Running", failed: "Failed" };
+
+let status = { name, state: "off" };
+let busy = false;
+
+// ---- service
+
+async function api(method, path = "", body) {
+  const response = await fetch(`/api/vms/${name}${path}`, {
+    method,
+    headers: { "Content-Type": "application/json", "X-Agent": "ui" },
+    body: body && JSON.stringify(body),
+  });
+  const reply = await response.json();
+  if (!response.ok) throw Object.assign(new Error(reply.error ?? "Invalid request"), { reply });
+  return reply;
+}
+
+let toastTimer;
+function complain(error) {
+  $("#toast").textContent = error.message;
+  $("#toast").showPopover();
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("#toast").hidePopover(), 6000);
+}
+
+/** Runs a button's request with the controls disabled. */
+async function act(method, path, body) {
+  busy = true;
+  render();
+  try {
+    return await api(method, path, body);
+  } catch (error) {
+    complain(error);
+  } finally {
+    busy = false;
+    render();
+    loadSnapshots();
+  }
+}
+
+function connect() {
+  const socket = new WebSocket(`${location.origin.replace("http", "ws")}/api/stream?vm=${name}`);
+  socket.binaryType = "blob";
+  socket.onmessage = async ({ data }) => {
+    if (data instanceof Blob) return draw(data);
+    const message = JSON.parse(data);
+    if (message.type === "log") return appendLog(message);
+    status = message.vms.find(vm => vm.name === name) ?? { name, state: "off" };
+    render();
+    renderVms(message.vms);
+    renderActivity(message.activity);
+  };
+  socket.onclose = () => {
+    status = { name, state: "off", error: "The service is not running" };
+    render();
+    setTimeout(connect, 1000);
+  };
+}
+
+// ---- display
+
+const canvas = $("canvas").getContext("2d");
+async function draw(blob) {
+  const image = await createImageBitmap(blob);
+  canvas.drawImage(image, 0, 0);
+  image.close();
+}
+
+function render() {
+  const { state, error, task, usb } = status;
+  const ready = state === "ready";
+  document.title = $("#name").textContent = name;
+  $("#state").textContent = error || (ready && task ? task : STATES[state]);
+  $("#state").className = error ? "failed" : "";
+
+  $("#start").hidden = ready || state === "starting";
+  $("#start").disabled = busy;
+  $("#stop").hidden = state === "off";
+  for (const id of ["#reboot", "#shot"]) $(id).hidden = !ready;
+  for (const control of document.querySelectorAll("aside button, aside input, #prompt input")) control.disabled = !ready;
+  for (const id of ["#reboot", "#unplug", "#plug button", "#save button"]) $(id).disabled = !ready || busy;
+
+  $("canvas").hidden = !ready;
+  $("#notice").hidden = ready;
+  $("#notice").textContent = state === "starting" ? "Starting" : error || "This VM is off";
+  $("#progress").hidden = state !== "starting";
+  $("#progress").value = status.progress ?? 0;
+
+  $("#plug").hidden = Boolean(usb);
+  $("#plugged").hidden = !usb;
+  $("#plugged p").textContent = usb ? `${usb.source} on ${usb.mount}` : "";
+  $("#warp").checked = Boolean(status.warp);
+
+  const [processor, memory, uptime] = document.querySelectorAll("#usage dd");
+  processor.textContent = ready ? `${status.cores.toFixed(2)} cores` : "–";
+  memory.textContent = ready ? `${status.memory} MB` : "–";
+  uptime.textContent = ready ? new Date(status.uptime * 1000).toISOString().slice(11, 19) : "–";
+}
+
+function element(tag, text, properties) {
+  return Object.assign(document.createElement(tag), { textContent: text }, properties);
+}
+
+function renderVms(vms) {
+  const shown = vms.some(vm => vm.name === name) ? vms : [...vms, status];
+  $("#vms").replaceChildren(...shown.map(vm => {
+    const button = element("button", "", { onclick: () => { location.search = `vm=${vm.name}`; } });
+    button.ariaCurrent = vm.name === name;
+    button.append(element("span", "", { className: `dot ${vm.state}`, title: STATES[vm.state] }), vm.name,
+      element("small", vm.state === "ready" ? `${Math.round(vm.cores * 100)}%` : ""));
+    const item = document.createElement("li");
+    item.append(button);
+    return item;
+  }));
+}
+
+// ---- log
+
+const lines = [];
+let partial = "";
+let following = true;
+
+function severity(line) {
+  if (/\b(error|fail(ed|ure)?|fatal|exception|sigsegv)\b/i.test(line)) return "error";
+  return /\bwarn(ing)?\b/i.test(line) ? "warning" : "";
+}
+
+function appendLog({ text, reset }) {
+  if (reset) {
+    lines.length = 0;
+    partial = "";
+    $("#log").replaceChildren();
+  }
+  const parts = (partial + text).split("\n");
+  partial = parts.pop();
+  const added = parts.filter(Boolean);
+  lines.push(...added);
+  lines.splice(0, lines.length - LOG_LINES);
+  showLines(added);
+}
+
+function showLines(added) {
+  const wanted = $("#filter").value.toLowerCase();
+  const log = $("#log");
+  log.append(...added.filter(line => line.toLowerCase().includes(wanted))
+    .map(line => element("p", line, { className: severity(line) })));
+  while (log.childElementCount > LOG_LINES) log.firstChild.remove();
+  if (following) log.scrollTop = log.scrollHeight;
+}
+
+$("#filter").oninput = () => {
+  $("#log").replaceChildren();
+  showLines(lines);
+};
+$("#log").onscroll = ({ target }) => {
+  if (target.hidden) return;
+  following = target.scrollHeight - target.scrollTop - target.clientHeight < 30;
+  $("#follow").hidden = following;
+};
+$("#follow").onclick = () => { $("#log").scrollTop = $("#log").scrollHeight; };
+
+for (const tab of document.querySelectorAll("[role=tab]")) {
+  tab.onclick = () => {
+    for (const other of document.querySelectorAll("[role=tab]")) {
+      other.ariaSelected = other === tab;
+      $(`#${other.dataset.panel}`).hidden = other !== tab;
+    }
+    const log = tab.dataset.panel === "log";
+    $("#filter").hidden = !log;
+    $("#follow").hidden = !log || following;
+    if (log && following) $("#log").scrollTop = $("#log").scrollHeight;
+    if (tab.dataset.panel === "terminal") $("#prompt input").focus();
+  };
+}
+
+// ---- terminal
+
+const history = [];
+let recalled = 0;
+
+$("#prompt").onsubmit = async event => {
+  event.preventDefault();
+  const input = event.target.command;
+  const command = input.value.trim();
+  if (!command) return;
+  history.push(command);
+  recalled = history.length;
+  input.value = "";
+  const print = (text, className) => {
+    if (text) $("#output").append(element("pre", text, { className }));
+    $("#terminal").scrollTop = $("#terminal").scrollHeight;
+  };
+  print(`# ${command}`, "typed");
+  $("#prompt").hidden = true;
+  try {
+    const { output, status: code } = await api("POST", "/run", { command });
+    print(output.replace(/\n$/, ""));
+    if (code) print(`status ${code}`, "error");
+  } catch (error) {
+    print(error.reply?.output);
+    print(error.message, "error");
+  }
+  $("#prompt").hidden = false;
+  input.focus();
+};
+$("#prompt input").onkeydown = event => {
+  const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  recalled = Math.min(Math.max(recalled + step, 0), history.length);
+  event.target.value = history[recalled] ?? "";
+};
+$("#terminal").onclick = () => {
+  if (!getSelection().toString()) $("#prompt input").focus();
+};
+
+// ---- activity
+
+function took({ state, ms }) {
+  if (state === "running") return "…";
+  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
+
+function renderActivity(events) {
+  $("#activity tbody").replaceChildren(...events.toReversed().map(event => {
+    const row = document.createElement("tr");
+    const command = element("td", event.command);
+    if (event.detail) command.append(element("small", event.detail));
+    row.append(element("td", new Date(event.time * 1000).toLocaleTimeString()), element("td", event.agent || "–"),
+      command, element("td", took(event)));
+    return row;
+  }));
+}
+
+// ---- power, USB, snapshots, engine
+
+$("#start").onclick = () => act("POST", "/start", {});
+$("#reboot").onclick = () => act("POST", "/reboot");
+$("#stop").onclick = () => api("DELETE").catch(complain);
+$("#shot").onclick = () => {
+  element("a", "", { href: `/api/vms/${name}/screen.png`, download: `${name}.png` }).click();
+};
+$("#new-vm").onsubmit = event => {
+  event.preventDefault();
+  const created = event.target.name.value;
+  fetch(`/api/vms/${created}/start`, { method: "POST", headers: { "X-Agent": "ui" }, keepalive: true });
+  location.search = `vm=${created}`;
+};
+$("#plug").onsubmit = event => {
+  event.preventDefault();
+  const { path, usb0 } = event.target;
+  act("POST", "/usb", { path: path.value.trim().replace(/^"|"$/g, ""), usb0: usb0.checked });
+};
+$("#unplug").onclick = () => act("DELETE", "/usb");
+$("#warp").onchange = event => act("PUT", "/warp", { on: event.target.checked });
+$("#save").onsubmit = async event => {
+  event.preventDefault();
+  await act("POST", "/snapshots", { name: event.target.name.value });
+  event.target.reset();
+};
+
+async function loadSnapshots() {
+  const found = await api("GET", "/snapshots").catch(() => ({}));
+  $("#snapshots").replaceChildren(...Object.keys(found).map(snapshot => {
+    const item = document.createElement("li");
+    item.append(
+      element("span", snapshot, { className: snapshot === status.snapshot ? "loaded" : "", title: snapshot }),
+      element("button", "Restore", { onclick: () => act("POST", `/snapshots/${snapshot}/restore`) }),
+      element("button", "Delete", { onclick: () => act("DELETE", `/snapshots/${snapshot}`) }));
+    return item;
+  }));
+  render();
+}
+
+// ---- iDrive
+
+const send = input => api("POST", "/input", input).catch(complain);
+
+let turns = 0;
+let turning = false;
+/** Groups fast turns: one request at a time, with everything turned since the last one. */
+async function turn(steps) {
+  turns += steps;
+  if (turning) return;
+  turning = true;
+  while (turns) {
+    const now = turns;
+    turns = 0;
+    await send({ turn: now });
+  }
+  turning = false;
+}
+
+for (const button of document.querySelectorAll("[data-key]")) button.onclick = () => send({ key: button.dataset.key });
+
+let grip = 0;
+function rotate(degrees) {
+  const before = Math.round(grip / DETENT);
+  grip += degrees;
+  $("#grip").style.rotate = `${grip}deg`;
+  const steps = Math.round(grip / DETENT) - before;
+  if (steps) turn(steps);
+}
+
+$("#grip").onpointerdown = event => {
+  if (status.state !== "ready") return;
+  const { left, top, width, height } = $("#dial").getBoundingClientRect();
+  const angle = e => Math.atan2(e.clientY - top - height / 2, e.clientX - left - width / 2) * 180 / Math.PI;
+  let last = angle(event);
+  event.target.setPointerCapture(event.pointerId);
+  event.target.onpointermove = move => {
+    const now = angle(move);
+    rotate((now - last + 540) % 360 - 180);
+    last = now;
+  };
+  event.target.onlostpointercapture = () => { event.target.onpointermove = null; };
+};
+
+for (const id of ["#screen", "#dial"]) {
+  $(id).addEventListener("wheel", event => {
+    event.preventDefault();
+    if (status.state === "ready") rotate(Math.sign(event.deltaY) * DETENT);
+  }, { passive: false });
+}
+
+const KEYBOARD = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Enter: "push", Escape: "back", m: "menu", o: "option" };
+$("#screen").onkeydown = event => {
+  const key = KEYBOARD[event.key];
+  if (!key || event.ctrlKey || event.metaKey || status.state !== "ready") return;
+  event.preventDefault();
+  send({ key });
+};
+
+render();
+loadSnapshots();
+connect();

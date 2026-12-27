@@ -1,0 +1,352 @@
+"""Local HTTP API and web interface. Interactive reference at /docs."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import shlex
+from pathlib import Path
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, Header, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import __version__
+from .engine import EngineError
+from .fat import FatError
+from .fleet import Fleet, UnknownVM
+from .guest import CommandTimeout, ShellError
+from .knob import KEYS
+from .paths import PACKAGE, Paths, SetupError
+from .vm import VMError
+
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+FRAME_INTERVAL = 1 / 15
+STATUS_INTERVAL = 1.0
+LOG_BACKLOG = 256 * 1024
+MAX_WAIT = 900
+
+Agent = Annotated[str, Header(alias="X-Agent", max_length=40)]
+ERROR_STATUS = {UnknownVM: 404, VMError: 409, SetupError: 503, ShellError: 502, EngineError: 502,
+                FatError: 422, FileNotFoundError: 404}
+
+
+class Start(BaseModel):
+    cold: bool = False
+
+
+class Command(BaseModel):
+    command: str
+    timeout: float = Field(60, gt=0, le=MAX_WAIT)
+
+
+class Input(BaseModel):
+    turn: int = Field(0, ge=-200, le=200)
+    key: Literal[tuple(KEYS)] | None = None
+    hold: float = Field(0.1, gt=0, le=10)
+
+
+class Stick(BaseModel):
+    path: str
+    usb0: bool = False
+
+
+class SnapshotName(BaseModel):
+    name: str
+
+
+class EepromData(BaseModel):
+    address: int
+    data: str = Field(description="hexadecimal")
+
+
+class Faults(BaseModel):
+    directives: str = ""
+
+
+class Warp(BaseModel):
+    on: bool
+
+
+def request_allowed(headers) -> bool:
+    """Keep other web sites open in the same browser away from the VMs.
+
+    The Host check defeats DNS rebinding, the Origin check cross-site requests.
+    """
+    host = headers.get("host", "")
+    if urlsplit(f"//{host}").hostname not in LOOPBACK:
+        return False
+    origin = headers.get("origin")
+    return origin is None or urlsplit(origin).netloc == host
+
+
+def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
+    fleet = Fleet(paths or Paths.locate())
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_: FastAPI):
+        yield
+        fleet.stop_all()
+
+    app = FastAPI(title="cicvm", version=__version__, lifespan=lifespan,
+                  description="Drive BMW CIC virtual machines. Every route has a `cicvm` command.")
+    app.state.fleet = fleet
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        if not request_allowed(request.headers):
+            return JSONResponse({"error": "forbidden"}, 403)
+        return await call_next(request)
+
+    def failure(_: Request, error: Exception) -> JSONResponse:
+        status = next(code for kind, code in ERROR_STATUS.items() if isinstance(error, kind))
+        body = {"error": str(error)}
+        if isinstance(error, CommandTimeout):
+            status, body["output"] = 504, error.output
+        return JSONResponse(body, status)
+
+    for kind in ERROR_STATUS:
+        app.add_exception_handler(kind, failure)
+
+    def do(name: str, agent: str, command: str):
+        target = "" if name == "default" else f"-n {name} "
+        return fleet.record(name, agent, f"cicvm {target}{command}")
+
+    # ---- service
+
+    @app.get("/api/health", tags=["service"])
+    def health() -> dict:
+        p = fleet.paths
+        return {"version": __version__, "problems": p.problems(), "engine": str(p.engine),
+                "firmware": str(p.firmware), "home": str(p.home), "keys": list(KEYS)}
+
+    @app.get("/api/activity", tags=["service"])
+    def activity(vm: str | None = None) -> list[dict]:
+        return fleet.activity(vm)
+
+    @app.post("/api/quit", tags=["service"])
+    def quit_service() -> dict:
+        fleet.stop_all()
+        on_quit()
+        return {}
+
+    # ---- power
+
+    @app.get("/api/vms", tags=["power"])
+    def vms() -> list[dict]:
+        return [vm.status() for vm in fleet.list()]
+
+    @app.get("/api/vms/{name}", tags=["power"])
+    def status(name: str) -> dict:
+        return fleet.get(name).status()
+
+    @app.post("/api/vms/{name}/start", tags=["power"])
+    def start(name: str, body: Start | None = None, agent: Agent = "") -> dict:
+        """Returns once the display and the shell are usable: seconds from a snapshot, minutes when cold."""
+        vm, cold = fleet.get(name, create=True), bool(body and body.cold)
+        with do(name, agent, "up" + " --cold" * cold):
+            vm.start(cold)
+        return vm.status()
+
+    @app.post("/api/vms/{name}/reboot", tags=["power"])
+    def reboot(name: str, agent: Agent = "") -> dict:
+        vm = fleet.get(name)
+        with do(name, agent, "reboot"):
+            vm.reboot()
+        return vm.status()
+
+    @app.delete("/api/vms/{name}", tags=["power"])
+    def stop(name: str, agent: Agent = "") -> dict:
+        with do(name, agent, "down"):
+            fleet.remove(name)
+        return {}
+
+    # ---- shell, log, display, input
+
+    @app.post("/api/vms/{name}/run", tags=["guest"])
+    def run(name: str, body: Command, agent: Agent = "") -> dict:
+        """Run one line in the guest's root shell."""
+        with do(name, agent, f"sh {shlex.quote(body.command)}") as event:
+            output, code = fleet.get(name).run(body.command, body.timeout)
+            event["detail"] = f"status {code}" if code else ""
+        return {"output": output, "status": code}
+
+    @app.get("/api/vms/{name}/log", tags=["guest"])
+    def log(name: str, start: Annotated[int, Query(alias="from")] = 0) -> dict:
+        text, offset = fleet.get(name).console.read(start)
+        return {"text": text, "offset": offset}
+
+    @app.get("/api/vms/{name}/wait", tags=["guest"])
+    def wait(name: str, pattern: str, start: Annotated[int | None, Query(alias="from")] = None,
+             timeout: Annotated[float, Query(gt=0, le=MAX_WAIT)] = 60, agent: Agent = "") -> dict:
+        """Block until a log line matches a regular expression. Without `from`, only new lines count."""
+        vm = fleet.get(name)
+        with do(name, agent, f"wait {shlex.quote(pattern)}") as event:
+            begin = vm.console.size() if start is None else start
+            line, offset = vm.console.wait(pattern, begin, timeout, lambda: vm.alive)
+            if line is None:
+                event["state"], event["detail"] = "failed", "no match"
+        return {"matched": line is not None, "line": line, "offset": offset}
+
+    @app.get("/api/vms/{name}/screen.png", tags=["guest"])
+    def screen(name: str) -> Response:
+        vm = fleet.get(name)
+        image = vm.display.png() if vm.alive else None
+        if image is None:
+            raise VMError("nothing on the display yet")
+        return Response(image, media_type="image/png")
+
+    @app.post("/api/vms/{name}/input", tags=["guest"])
+    def send_input(name: str, body: Input, agent: Agent = "") -> dict:
+        """Turn the iDrive knob, then press a key."""
+        vm = fleet.get(name)
+        if body.turn:
+            with do(name, agent, f"turn {body.turn:+}"):
+                vm.turn(body.turn)
+        if body.key:
+            with do(name, agent, f"key {body.key}"):
+                vm.press(body.key, body.hold)
+        return {}
+
+    # ---- USB
+
+    @app.post("/api/vms/{name}/usb", tags=["usb"])
+    def plug(name: str, body: Stick, agent: Agent = "") -> dict:
+        """Plug a disk image or a folder, and wait until the CIC has mounted it."""
+        vm = fleet.get(name)
+        offset = vm.console.size() if vm.alive else 0
+        with do(name, agent, f"usb plug {shlex.quote(body.path)}" + " --usb0" * body.usb0):
+            mount = vm.plug(Path(body.path), body.usb0)
+        return {"mount": mount, "offset": offset}
+
+    @app.delete("/api/vms/{name}/usb", tags=["usb"])
+    def unplug(name: str, agent: Agent = "") -> dict:
+        with do(name, agent, "usb unplug"):
+            fleet.get(name).unplug()
+        return {}
+
+    @app.get("/api/vms/{name}/usb/files", tags=["usb"])
+    def stick_files(name: str) -> list[dict]:
+        """Files of the last stick, once unplugged."""
+        with fleet.get(name).stick_image() as image:
+            return [{"path": e.path, "size": e.size, "folder": e.is_dir} for e in image.entries()]
+
+    @app.get("/api/vms/{name}/usb/files/{path:path}", tags=["usb"])
+    def stick_file(name: str, path: str) -> Response:
+        with fleet.get(name).stick_image() as image:
+            return Response(image.read(path), media_type="application/octet-stream")
+
+    # ---- snapshots
+
+    @app.get("/api/vms/{name}/snapshots", tags=["snapshots"])
+    def snapshots(name: str) -> dict:
+        return fleet.get(name, create=True).snapshots()
+
+    @app.post("/api/vms/{name}/snapshots", tags=["snapshots"])
+    def save(name: str, body: SnapshotName, agent: Agent = "") -> dict:
+        with do(name, agent, f"snap save {body.name}"):
+            fleet.get(name).save(body.name)
+        return {}
+
+    @app.post("/api/vms/{name}/snapshots/{snapshot}/restore", tags=["snapshots"])
+    def restore(name: str, snapshot: str, agent: Agent = "") -> dict:
+        with do(name, agent, f"snap load {snapshot}") as event:
+            fleet.get(name).restore(snapshot)
+        return {"ms": event["ms"]}
+
+    @app.delete("/api/vms/{name}/snapshots/{snapshot}", tags=["snapshots"])
+    def delete_snapshot(name: str, snapshot: str, agent: Agent = "") -> dict:
+        with do(name, agent, f"snap rm {snapshot}"):
+            fleet.get(name).delete_snapshot(snapshot)
+        return {}
+
+    # ---- EEPROM and engine
+
+    @app.get("/api/vms/{name}/eeprom", tags=["eeprom"])
+    def eeprom_read(name: str, address: int, length: int) -> dict:
+        return {"address": address, "data": fleet.get(name).eeprom_read(address, length).hex()}
+
+    @app.put("/api/vms/{name}/eeprom", tags=["eeprom"])
+    def eeprom_write(name: str, body: EepromData, agent: Agent = "") -> dict:
+        try:
+            data = bytes.fromhex(body.data)
+        except ValueError as e:
+            raise VMError("the data must be hexadecimal") from e
+        with do(name, agent, f"eeprom write {body.address:#x} {body.data}"):
+            fleet.get(name).eeprom_write(body.address, data)
+        return {}
+
+    @app.put("/api/vms/{name}/eeprom/faults", tags=["eeprom"])
+    def eeprom_faults(name: str, body: Faults, agent: Agent = "") -> dict:
+        """Arm faults for the guest's next writes, and restart the trace."""
+        with do(name, agent, f"eeprom arm {shlex.quote(body.directives)}"):
+            fleet.get(name).eeprom_faults(body.directives)
+        return {}
+
+    @app.get("/api/vms/{name}/eeprom/trace", tags=["eeprom"])
+    def eeprom_trace(name: str) -> list[str]:
+        return fleet.get(name).eeprom_trace()
+
+    @app.put("/api/vms/{name}/warp", tags=["engine"])
+    def warp(name: str, body: Warp, agent: Agent = "") -> dict:
+        with do(name, agent, f"warp {'on' if body.on else 'off'}"):
+            fleet.get(name).set_warp(body.on)
+        return {}
+
+    @app.get("/api/vms/{name}/stats", tags=["engine"])
+    def stats(name: str) -> dict:
+        return fleet.get(name).counters()
+
+    # ---- live view
+
+    @app.websocket("/api/stream")
+    async def stream(socket: WebSocket, vm: str = "default"):
+        """JSON messages for status, log and activity; binary messages are JPEG frames."""
+        if not request_allowed(socket.headers):
+            await socket.close(1008)
+            return
+        await socket.accept()
+        with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+            await _stream(socket, fleet, vm)
+
+    @app.get("/", include_in_schema=False)
+    def page() -> FileResponse:
+        return FileResponse(PACKAGE / "web" / "index.html")
+
+    app.mount("/web", StaticFiles(directory=PACKAGE / "web"), name="web")
+    return app
+
+
+async def _stream(socket: WebSocket, fleet: Fleet, name: str) -> None:
+    clock = asyncio.get_running_loop().time
+    launch, frame, offset = 0, -1, 0
+    next_status, last_events = 0.0, None
+    while True:
+        try:
+            vm = fleet.get(name)
+        except UnknownVM:
+            vm, launch = None, 0
+        if vm and vm.alive:
+            if vm.launches != launch:
+                launch, frame = vm.launches, -1
+                offset = max(0, vm.console.size() - LOG_BACKLOG)
+                await socket.send_json({"type": "log", "reset": True, "text": ""})
+            sequence = await asyncio.to_thread(vm.display.refresh)
+            if sequence != frame:
+                frame = sequence
+                await socket.send_bytes(await asyncio.to_thread(vm.display.jpeg))
+            text, offset = vm.console.read(offset)
+            if text:
+                await socket.send_json({"type": "log", "text": text})
+        events = [dict(e) for e in fleet.activity(name)[-100:]]
+        if events != last_events or clock() >= next_status:
+            last_events, next_status = events, clock() + STATUS_INTERVAL
+            await socket.send_json({"type": "status", "vms": [v.status() for v in fleet.list()],
+                                    "activity": events})
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(FRAME_INTERVAL):
+                await socket.receive()
+                return  # The page never talks here: this is its goodbye.

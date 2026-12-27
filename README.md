@@ -1,0 +1,89 @@
+# cicvm
+
+[![CI](https://github.com/DxSper/cicvm/actions/workflows/ci.yml/badge.svg)](https://github.com/DxSper/cicvm/actions/workflows/ci.yml)
+[![Engine](https://github.com/DxSper/cicvm/actions/workflows/engine.yml/badge.svg)](https://github.com/DxSper/cicvm/actions/workflows/engine.yml)
+[![Release](https://img.shields.io/github/v/release/DxSper/cicvm)](https://github.com/DxSper/cicvm/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/DxSper/cicvm/total)](https://github.com/DxSper/cicvm/releases)
+[![Stars](https://img.shields.io/github/stars/DxSper/cicvm)](https://github.com/DxSper/cicvm/stargazers)
+[![License](https://img.shields.io/badge/license-GPL--2.0--or--later-blue)](LICENSE)
+
+Runs the BMW CIC head unit (QNX 6.3, SH7785) in a virtual machine, and lets you script it from a terminal.
+
+![The cicvm interface](docs/images/interface.png)
+
+- Root shell on the CIC, with exit status, from your own terminal
+- Snapshots of the whole machine, flash and EEPROM included
+- USB sticks made from a folder, and files read back from them
+- Display, iDrive controller and system log, live
+- EEPROM write faults, to test code that must survive a power cut
+- Several VMs at once, with a record of what each person or agent did
+
+## Install
+
+You need Windows 10 or later, a 64-bit processor with AVX2, Python 3.11 and two images, `ifs.bin` and `flash.img`. Build the images with [IDEmu](https://github.com/herrbimmer/IDEmu) from software you are entitled to use: it writes them to its `cic` folder. None is distributed here.
+
+```sh
+pip install https://github.com/DxSper/cicvm/releases/download/v1.0.0/cicvm-1.0.0-py3-none-any.whl
+cicvm setup path/to/IDEmu/cic
+```
+
+`setup` downloads the engine and copies the images.
+
+## Use
+
+```console
+$ cicvm up
+default is ready (9.2 s)
+
+$ cicvm sh uname -a
+QNX l6target 6.3.2 2009/10/30-15:33:18EDT HB_SH7785 shle
+
+$ cicvm snap save clean
+$ cicvm usb plug ./stick
+/mnt/umass00100t6
+
+$ cicvm sh 'ksh /mnt/umass00100t6/run.sh'
+hello from the stick
+
+$ cicvm snap load clean
+clean restored in 31 ms
+
+$ cicvm ui
+```
+
+The first `up` boots the CIC, which takes a few minutes. Later ones resume from a snapshot, always the same: use `reboot` to test what survives a power cut.
+
+| Command | |
+| --- | --- |
+| `up` `down` `reboot` `ls` | power |
+| `sh` `console` | root shell: one command, or a session |
+| `log` `wait` | system log: read, follow, wait for a line |
+| `shot` `key` `turn` | display and iDrive |
+| `usb` | plug, unplug, list and get files |
+| `snap` | save, load, list, remove |
+| `eeprom` | read, write, faults, trace |
+| `warp` `stats` | idle time skip, engine counters |
+| `activity` `ui` `doctor` | who did what, interface, installation check |
+
+`-n NAME` selects another VM, `--json` prints JSON. `cicvm COMMAND --help` has the details.
+
+![What an agent did on a VM](docs/images/activity.png)
+
+## Documentation
+
+- [Scripting and agents](docs/agents.md): test loops, Python, HTTP API, EEPROM faults
+- [Engine](docs/engine.md): what changes from QEMU, and how to build it
+
+## Development
+
+```sh
+git clone https://github.com/DxSper/cicvm && cd cicvm
+pip install -e .[dev]
+ruff check . && pytest
+```
+
+The tests need neither the engine nor the images.
+
+## License
+
+[GPL-2.0-or-later](LICENSE). [NOTICE](NOTICE.md) credits the projects this one builds on. Not affiliated with BMW.

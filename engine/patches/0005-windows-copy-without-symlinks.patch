@@ -1,0 +1,25 @@
+--- a/scripts/symlink-install-tree.py
++++ b/scripts/symlink-install-tree.py
+@@ -5,6 +5,7 @@
+ import json
+ import os
+ import shlex
++import shutil
+ import subprocess
+ import sys
+ 
+@@ -28,9 +29,11 @@
+     try:
+         os.symlink(source, bundle_dest)
+     except BaseException as e:
++        if os.name == 'nt' and isinstance(e, OSError) and e.errno != errno.EEXIST:
++            # Symbolic links need Developer Mode or an administrator: copy instead.
++            if os.path.isfile(source):
++                shutil.copyfile(source, bundle_dest)
++            continue
+         if not isinstance(e, OSError) or e.errno != errno.EEXIST:
+-            if os.name == 'nt':
+-                print('Please enable Developer Mode to support soft link '
+-                      'without Administrator permission')
+             print(f'error making symbolic link {dest}', file=sys.stderr)
+             raise e

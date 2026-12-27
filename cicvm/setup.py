@@ -1,0 +1,40 @@
+"""Install the engine published with this version, and the firmware images."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import shutil
+import urllib.request
+import zipfile
+from pathlib import Path
+
+from . import __version__
+from .paths import FIRMWARE_FILES, Paths, SetupError
+
+REPOSITORY = "https://github.com/DxSper/cicvm"
+ENGINE_ZIP = "cicvm-engine-windows-x64.zip"
+
+
+def _download(name: str) -> bytes:
+    url = f"{REPOSITORY}/releases/download/v{__version__}/{name}"
+    with urllib.request.urlopen(url, timeout=60) as response:
+        return response.read()
+
+
+def install_engine(paths: Paths) -> None:
+    archive = _download(ENGINE_ZIP)
+    expected = _download(ENGINE_ZIP + ".sha256").split()[0].decode()
+    if hashlib.sha256(archive).hexdigest() != expected:
+        raise SetupError(f"{ENGINE_ZIP} is damaged, try again")
+    with zipfile.ZipFile(io.BytesIO(archive)) as z:
+        z.extractall(paths.engine.parent)
+
+
+def install_firmware(paths: Paths, source: Path) -> None:
+    missing = [name for name in FIRMWARE_FILES if not (source / name).is_file()]
+    if missing:
+        raise SetupError(f"{source} has no {' and no '.join(missing)}")
+    paths.firmware.mkdir(parents=True, exist_ok=True)
+    for name in FIRMWARE_FILES:
+        shutil.copy2(source / name, paths.firmware / name)

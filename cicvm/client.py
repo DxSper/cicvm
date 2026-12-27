@@ -1,0 +1,181 @@
+"""Client for the local service. Starts the service when it is not running."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from urllib.parse import quote, urlencode
+
+from .paths import Paths
+
+HOST = "127.0.0.1"
+DEFAULT_PORT = 7785
+START_TIMEOUT = 20
+
+
+class ApiError(RuntimeError):
+    def __init__(self, status: int, body: dict):
+        super().__init__(body.get("error") or f"the service answered {status}")
+        self.status = status
+        self.output = body.get("output", "")
+
+
+class Client:
+    """`agent` is the name shown next to every operation in the activity log."""
+
+    def __init__(self, vm: str = "default", agent: str = "", port: int | None = None):
+        self.port = port or int(os.environ.get("CICVM_PORT", DEFAULT_PORT))
+        self.url = f"http://{HOST}:{self.port}"
+        self.vm = vm
+        self.agent = agent
+
+    # ---- transport
+
+    def running(self) -> bool:
+        try:
+            self._request("GET", "/api/health")
+        except OSError:
+            return False
+        return True
+
+    def ensure_service(self) -> None:
+        if self.running():
+            return
+        home = Paths.locate().home
+        home.mkdir(parents=True, exist_ok=True)
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+        with open(home / "service.log", "ab") as log:
+            process = subprocess.Popen(
+                [sys.executable, "-m", "cicvm", "serve", "--port", str(self.port)],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=home,
+                creationflags=flags, start_new_session=os.name != "nt")
+        deadline = time.monotonic() + START_TIMEOUT
+        while not self.running():
+            if process.poll() is not None or time.monotonic() > deadline:
+                raise ConnectionError(f"the service did not start, see {home / 'service.log'}")
+            time.sleep(0.1)
+
+    def _request(self, method: str, path: str, body: dict | None = None) -> bytes:
+        connection = http.client.HTTPConnection(HOST, self.port, timeout=None if method != "GET" else 1000)
+        try:
+            connection.request(method, path, None if body is None else json.dumps(body),
+                               {"Content-Type": "application/json", "X-Agent": self.agent})
+            response = connection.getresponse()
+            data = response.read()
+        finally:
+            connection.close()
+        if response.status >= 400:
+            try:
+                details = json.loads(data)
+            except ValueError:
+                details = {}
+            if response.status == 422 and "detail" in details:
+                details["error"] = "; ".join(d["msg"] for d in details["detail"])
+            raise ApiError(response.status, details)
+        return data
+
+    def call(self, method: str, path: str, body: dict | None = None):
+        return json.loads(self._request(method, path, body))
+
+    def _vm(self, method: str, path: str = "", body: dict | None = None, **query):
+        query = {k: v for k, v in query.items() if v is not None}
+        suffix = f"?{urlencode(query)}" if query else ""
+        return self.call(method, f"/api/vms/{quote(self.vm)}{path}{suffix}", body)
+
+    # ---- service
+
+    def health(self) -> dict:
+        return self.call("GET", "/api/health")
+
+    def list(self) -> list[dict]:
+        return self.call("GET", "/api/vms")
+
+    def activity(self, all_vms: bool = False) -> list[dict]:
+        return self.call("GET", "/api/activity" + ("" if all_vms else f"?vm={quote(self.vm)}"))
+
+    def quit(self) -> None:
+        self.call("POST", "/api/quit")
+
+    # ---- one VM
+
+    def status(self) -> dict:
+        return self._vm("GET")
+
+    def start(self, cold: bool = False) -> dict:
+        return self._vm("POST", "/start", {"cold": cold})
+
+    def reboot(self) -> dict:
+        return self._vm("POST", "/reboot")
+
+    def stop(self) -> None:
+        self._vm("DELETE")
+
+    def run(self, command: str, timeout: float = 60) -> tuple[str, int]:
+        """Run one line in the guest's root shell. Return (output, exit status)."""
+        reply = self._vm("POST", "/run", {"command": command, "timeout": timeout})
+        return reply["output"], reply["status"]
+
+    def log(self, start: int = 0) -> tuple[str, int]:
+        reply = self._vm("GET", "/log", **{"from": start})
+        return reply["text"], reply["offset"]
+
+    def wait(self, pattern: str, start: int | None = None, timeout: float = 60) -> tuple[str | None, int]:
+        reply = self._vm("GET", "/wait", pattern=pattern, timeout=timeout, **{"from": start})
+        return reply["line"], reply["offset"]
+
+    def screenshot(self) -> bytes:
+        return self._request("GET", f"/api/vms/{quote(self.vm)}/screen.png")
+
+    def press(self, key: str, hold: float = 0.1) -> None:
+        self._vm("POST", "/input", {"key": key, "hold": hold})
+
+    def turn(self, steps: int) -> None:
+        self._vm("POST", "/input", {"turn": steps})
+
+    def plug(self, path: Path | str, usb0: bool = False) -> dict:
+        return self._vm("POST", "/usb", {"path": str(Path(path).resolve()), "usb0": usb0})
+
+    def unplug(self) -> None:
+        self._vm("DELETE", "/usb")
+
+    def stick_files(self) -> list[dict]:
+        return self._vm("GET", "/usb/files")
+
+    def stick_file(self, path: str) -> bytes:
+        return self._request("GET", f"/api/vms/{quote(self.vm)}/usb/files/{quote(path)}")
+
+    def snapshots(self) -> dict:
+        return self._vm("GET", "/snapshots")
+
+    def save(self, name: str) -> None:
+        self._vm("POST", "/snapshots", {"name": name})
+
+    def restore(self, name: str) -> int:
+        """Return how long it took, in milliseconds."""
+        return self._vm("POST", f"/snapshots/{quote(name)}/restore")["ms"]
+
+    def delete_snapshot(self, name: str) -> None:
+        self._vm("DELETE", f"/snapshots/{quote(name)}")
+
+    def eeprom_read(self, address: int, length: int) -> bytes:
+        return bytes.fromhex(self._vm("GET", "/eeprom", address=address, length=length)["data"])
+
+    def eeprom_write(self, address: int, data: bytes) -> None:
+        self._vm("PUT", "/eeprom", {"address": address, "data": data.hex()})
+
+    def eeprom_faults(self, directives: str = "") -> None:
+        self._vm("PUT", "/eeprom/faults", {"directives": directives})
+
+    def eeprom_trace(self) -> list[str]:
+        return self._vm("GET", "/eeprom/trace")
+
+    def set_warp(self, on: bool) -> None:
+        self._vm("PUT", "/warp", {"on": on})
+
+    def counters(self) -> dict[str, int]:
+        return self._vm("GET", "/stats")

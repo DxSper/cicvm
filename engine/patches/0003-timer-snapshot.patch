@@ -1,0 +1,51 @@
+--- a/hw/timer/sh_timer.c
++++ b/hw/timer/sh_timer.c
+@@ -16,6 +16,7 @@
+ #include "hw/timer/tmu012.h"
+ #include "hw/core/ptimer.h"
+ #include "trace.h"
++#include "hw/sh4/cic_snap.h"
+ 
+ #define TIMER_TCR_TPSC          (7 << 0)
+ #define TIMER_TCR_CKEG          (3 << 3)
+@@ -249,6 +250,15 @@
+     return s;
+ }
+ 
++/* cic: snapshot */
++static void sh_timer_snap(CicSnapIO *io, void *opaque)
++{
++    SHTimerState *s = opaque;
++    CIC_SNAP(io, s->tcnt); CIC_SNAP(io, s->tcor); CIC_SNAP(io, s->tcr); CIC_SNAP(io, s->tcpr);
++    CIC_SNAP(io, s->int_level); CIC_SNAP(io, s->old_level); CIC_SNAP(io, s->enabled);
++    cic_snap_ptimer(io, s->timer);
++}
++
+ typedef struct {
+     MemoryRegion iomem;
+     MemoryRegion iomem_p4;
+@@ -338,6 +348,17 @@
+     }
+ }
+ 
++static void tmu012_snap(CicSnapIO *io, void *opaque)
++{
++    tmu012_state *s = opaque;
++    CIC_SNAP(io, s->level); CIC_SNAP(io, s->tocr); CIC_SNAP(io, s->tstr);
++    for (int i = 0; i < 3; i++) {
++        if (s->timer[i]) {
++            sh_timer_snap(io, s->timer[i]);
++        }
++    }
++}
++
+ static const MemoryRegionOps tmu012_ops = {
+     .read = tmu012_read,
+     .write = tmu012_write,
+@@ -369,5 +390,5 @@
+     memory_region_init_alias(&s->iomem_a7, NULL, "timer-a7",
+                              &s->iomem, 0, memory_region_size(&s->iomem));
+     memory_region_add_subregion(sysmem, A7ADDR(base), &s->iomem_a7);
+-    /* ??? Save/restore.  */
++    cic_snap_register(tmu012_snap, s);
+ }

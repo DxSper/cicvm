@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>cicvm</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%231d1d1f'/><rect x='6' y='10' width='20' height='12' rx='2' fill='%230a84ff'/></svg>">
+<link rel="stylesheet" href="/web/style.css">
+<script type="module" src="/web/app.js"></script>
+</head>
+<body>
+<nav>
+  <h1>Virtual machines</h1>
+  <ul id="vms"></ul>
+  <form id="new-vm"><input name="name" placeholder="New VM" pattern="[a-z0-9][a-z0-9-]{0,31}" title="a-z, 0-9 and -" required autocomplete="off" spellcheck="false"><button aria-label="Create and start">+</button></form>
+  <a href="/docs" target="_blank">API reference</a>
+</nav>
+
+<main>
+  <header>
+    <div><h2 id="name"></h2><p id="state" role="status"></p></div>
+    <div class="buttons">
+      <button id="start" class="primary">Start</button>
+      <button id="reboot">Reboot</button>
+      <button id="stop">Stop</button>
+      <button id="shot">Screenshot</button>
+    </div>
+  </header>
+
+  <div id="screen" tabindex="0" aria-label="CIC display. Wheel turns the knob, arrows tilt it, Enter presses it, Escape goes back, M opens the menu.">
+    <canvas width="1280" height="480"></canvas>
+    <p id="notice"></p>
+    <progress id="progress" max="1" hidden></progress>
+  </div>
+
+  <section class="work">
+    <header>
+      <div role="tablist">
+        <button role="tab" data-panel="log" aria-selected="true">Log</button>
+        <button role="tab" data-panel="terminal" aria-selected="false">Terminal</button>
+        <button role="tab" data-panel="activity" aria-selected="false">Activity</button>
+      </div>
+      <button id="follow" hidden>Jump to latest</button>
+      <input id="filter" type="search" placeholder="Filter log" aria-label="Filter log" spellcheck="false">
+    </header>
+    <div id="log" role="tabpanel" tabindex="0"></div>
+    <div id="terminal" role="tabpanel" hidden>
+      <div id="output"></div>
+      <form id="prompt"><span>#</span><input name="command" aria-label="Command for the root shell of the CIC" autocomplete="off" autocapitalize="off" spellcheck="false"></form>
+    </div>
+    <div id="activity" role="tabpanel" hidden>
+      <table><thead><tr><th>Time</th><th>Agent</th><th>Command</th><th>Took</th></tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+</main>
+
+<aside>
+  <section>
+    <h3>iDrive</h3>
+    <div id="controller">
+      <button data-key="cd">CD</button><button data-key="menu">MENU</button><button data-key="radio">RADIO</button>
+      <button data-key="tel">TEL</button><button data-key="option">OPTION</button><button data-key="nav">NAV</button>
+      <div id="dial">
+        <div id="grip"></div>
+        <button data-key="up" aria-label="Tilt up"></button><button data-key="right" aria-label="Tilt right"></button>
+        <button data-key="down" aria-label="Tilt down"></button><button data-key="left" aria-label="Tilt left"></button>
+        <button data-key="push" aria-label="Press"></button>
+      </div>
+      <button data-key="back">BACK</button>
+    </div>
+  </section>
+
+  <section>
+    <h3>USB stick</h3>
+    <form id="plug">
+      <input name="path" placeholder="Folder or disk image" aria-label="Folder or disk image" required autocomplete="off" spellcheck="false">
+      <label><input type="checkbox" name="usb0"> Also as /fs/usb0</label>
+      <button>Plug in</button>
+    </form>
+    <div id="plugged" hidden><p></p><button id="unplug">Unplug</button></div>
+  </section>
+
+  <section>
+    <h3>Snapshots</h3>
+    <ul id="snapshots"></ul>
+    <form id="save"><input name="name" placeholder="Name" aria-label="Snapshot name" pattern="\w[\w.\-]{0,63}" required autocomplete="off" spellcheck="false"><button>Save</button></form>
+  </section>
+
+  <section>
+    <h3>Engine</h3>
+    <dl id="usage"><dt>Processor</dt><dd></dd><dt>Memory</dt><dd></dd><dt>Uptime</dt><dd></dd></dl>
+    <label class="switch">Skip idle time <input id="warp" type="checkbox" role="switch"></label>
+  </section>
+</aside>
+<div id="toast" role="alert" popover="manual"></div>
+</body>
+</html>

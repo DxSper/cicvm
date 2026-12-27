@@ -1,0 +1,80 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from cicvm import cli
+from cicvm.paths import Paths
+from cicvm.server import create_app
+from cicvm.vm import FAULTS
+
+LOCAL = "http://127.0.0.1:7785"
+
+
+@pytest.fixture
+def app(tmp_path):
+    return create_app(Paths(tmp_path, tmp_path / "engine.exe", tmp_path / "firmware"))
+
+
+@pytest.fixture
+def http(app):
+    with TestClient(app, base_url=LOCAL) as client:
+        yield client
+
+
+def test_other_sites_are_refused(http):
+    assert http.get("/api/vms").status_code == 200
+    assert http.get("/api/vms", headers={"Origin": LOCAL}).status_code == 200
+    assert http.get("/api/vms", headers={"Origin": "https://example.com"}).status_code == 403
+    assert http.get("/api/vms", headers={"Host": "example.com"}).status_code == 403
+
+
+def test_missing_setup_is_explained(http):
+    assert len(http.get("/api/health").json()["problems"]) == 3
+    reply = http.post("/api/vms/default/start", headers={"X-Agent": "bob"})
+    assert reply.status_code == 503
+    assert "engine not found" in reply.json()["error"]
+    event, = http.get("/api/activity").json()
+    assert (event["agent"], event["command"], event["state"]) == ("bob", "cicvm up", "failed")
+
+
+@pytest.mark.parametrize("method, path, body, status", [
+    ("GET", "/api/vms/none", None, 404),
+    ("POST", "/api/vms/none/run", {"command": "ls"}, 404),
+    ("POST", "/api/vms/Bad_Name/start", {}, 409),
+    ("POST", "/api/vms/none/input", {"key": "horn"}, 422),
+    ("POST", "/api/vms/none/run", {"command": "ls", "timeout": 0}, 422),
+])
+def test_errors(http, method, path, body, status):
+    assert http.request(method, path, json=body).status_code == status
+
+
+def test_a_stopped_vm_refuses_work(app, http):
+    app.state.fleet.get("a", create=True)
+    for path, body in (("run", {"command": "ls"}), ("input", {"key": "menu"}), ("usb", {"path": "."}),
+                       ("snapshots", {"name": "x"}), ("snapshots/x/restore", None)):
+        reply = http.post(f"/api/vms/a/{path}", json=body)
+        assert (reply.status_code, reply.json()["error"]) == (409, "a is not running"), path
+
+
+def test_stream_sends_status(http):
+    with http.websocket_connect("/api/stream", headers={"Host": "127.0.0.1:7785"}) as socket:
+        message = socket.receive_json()
+    assert message == {"type": "status", "vms": [], "activity": []}
+
+
+def test_every_command_parses():
+    lines = ["up --cold", "-n two down", "sh ls -l /", "log -f -g Error -l 5", "wait READY --from 0 -t 5",
+             "key menu push", "turn -3", "usb plug . --usb0", "usb get a.txt -o b", "snap load clean",
+             "eeprom read 0x100 32", "eeprom arm", "warp on", "activity -a", "ui --tab"]
+    for line in lines:
+        assert callable(cli.parser().parse_args(line.split()).action)
+
+
+@pytest.mark.parametrize("faults", ["", "fail", "fail_next; drop", "fail_addr 0x100 0x1ff",
+                                    "trunc 4", "fail_next => fail"])
+def test_known_faults(faults):
+    assert FAULTS.fullmatch(faults)
+
+
+@pytest.mark.parametrize("faults", ["fial", "trunc", "fail_addr 1", "fail drop", "fail; ", "fail\nfail"])
+def test_unknown_faults(faults):
+    assert not FAULTS.fullmatch(faults)

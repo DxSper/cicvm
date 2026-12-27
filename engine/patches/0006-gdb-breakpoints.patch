@@ -1,0 +1,11 @@
+--- a/accel/tcg/tcg-accel-ops.c
++++ b/accel/tcg/tcg-accel-ops.c
+@@ -141,6 +141,8 @@
+                 break;
+             }
+         }
++        /* cic: blocks already translated and chained would skip the breakpoint check */
++        tb_flush__exclusive_or_serial();
+         return err;
+     case GDB_WATCHPOINT_WRITE:
+     case GDB_WATCHPOINT_READ:

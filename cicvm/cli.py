@@ -1,0 +1,387 @@
+"""The `cicvm` command."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import webbrowser
+from pathlib import Path
+
+from . import __version__
+from .client import DEFAULT_PORT, ApiError, Client
+from .knob import KEYS
+from .paths import Paths, SetupError
+
+FAILED, NO_MATCH = 125, 1      # like docker: apart from what the guest's commands return
+FOLLOW_INTERVAL = 0.2
+
+
+def emit(args, value, text: str | None = None) -> None:
+    if args.json:
+        print(json.dumps(value), flush=True)
+    elif text:
+        print(text, flush=True)
+
+
+def table(rows: list[tuple], head: tuple) -> str:
+    rows = [head, *[tuple(map(str, row)) for row in rows]]
+    widths = [max(map(len, column)) for column in zip(*rows)]
+    return "\n".join("  ".join(cell.ljust(w) for cell, w in zip(row, widths)).rstrip() for row in rows)
+
+
+def integer(text: str) -> int:
+    return int(text, 0)
+
+
+# ---- service
+
+def doctor(vm: Client, args) -> int:
+    health = vm.health()
+    lines = [f"{key:9} {health[key]}" for key in ("version", "engine", "firmware", "home")]
+    lines += [f"missing   {problem}" for problem in health["problems"]] or ["ready"]
+    emit(args, health, "\n".join(lines))
+    return FAILED if health["problems"] else 0
+
+
+def setup(args) -> int:
+    from .setup import install_engine, install_firmware
+
+    paths = Paths.locate()
+    if not paths.engine.is_file():
+        print("downloading the engine", flush=True)
+        install_engine(paths)
+    if args.firmware:
+        install_firmware(paths, Path(args.firmware))
+    print("\n".join(paths.problems()) or "ready")
+    return FAILED if paths.problems() else 0
+
+
+def serve(args) -> int:
+    import uvicorn
+
+    from .server import create_app
+
+    def on_quit():
+        server.should_exit = True
+
+    config = uvicorn.Config(create_app(on_quit=on_quit), host="127.0.0.1", port=args.port,
+                            log_level="warning", timeout_graceful_shutdown=2)
+    server = uvicorn.Server(config)
+    print(f"http://127.0.0.1:{args.port}", flush=True)
+    server.run()
+    return 0
+
+
+def ui(vm: Client, args) -> None:
+    url = f"{vm.url}/?vm={vm.vm}"
+    places = (os.environ.get(k) for k in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"))
+    browsers = [Path(p) / tail for p in places if p for tail in
+                (r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe")]
+    browser = next((str(b) for b in browsers if b.is_file()), None) \
+        or shutil.which("chromium") or shutil.which("google-chrome")
+    if browser and not args.tab:
+        subprocess.Popen([browser, f"--app={url}", "--window-size=1440,920"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        webbrowser.open(url)
+    emit(args, {"url": url}, url)
+
+
+def quit_service(vm: Client, args) -> None:
+    if vm.running():
+        vm.quit()
+
+
+def activity(vm: Client, args) -> None:
+    events = vm.activity(args.all)
+    rows = [(time.strftime("%H:%M:%S", time.localtime(e["time"])), e["agent"] or "-", e["state"],
+             f"{e['ms']} ms" if e["ms"] is not None else "", e["command"]) for e in events]
+    emit(args, events, table(rows, ("TIME", "AGENT", "STATE", "TOOK", "COMMAND")))
+
+
+# ---- power
+
+def up(vm: Client, args) -> None:
+    status = next((s for s in vm.list() if s["name"] == vm.vm), None)
+    if status and status["state"] == "ready":
+        return emit(args, status, f"{vm.vm} is already running")
+    start = time.monotonic()
+    emit(args, vm.start(args.cold), f"{vm.vm} is ready ({time.monotonic() - start:.1f} s)")
+
+
+def down(vm: Client, args) -> None:
+    vm.stop()
+
+
+def reboot(vm: Client, args) -> None:
+    emit(args, vm.reboot())
+
+
+def ls(vm: Client, args) -> None:
+    vms = vm.list()
+    rows = [(s["name"], s["state"], s.get("cores", ""), s.get("memory", ""),
+             (s["usb"] or {}).get("mount", ""), s["task"] or s["error"]) for s in vms]
+    emit(args, vms, table(rows, ("NAME", "STATE", "CORES", "MB", "USB", "DOING")))
+
+
+# ---- guest
+
+def sh(vm: Client, args) -> int:
+    command = " ".join(args.command) or sys.stdin.read().strip()
+    output, status = vm.run(command, args.timeout)
+    emit(args, {"output": output, "status": status}, output.removesuffix("\n"))
+    return status
+
+
+def console(vm: Client, args) -> None:
+    print(f"Root shell of {vm.vm}. Ctrl+Z then Enter, or 'exit', to leave." if os.name == "nt"
+          else f"Root shell of {vm.vm}. Ctrl+D or 'exit' to leave.")
+    while True:
+        try:
+            command = input("# ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return print()
+        if command == "exit":
+            return None
+        if not command:
+            continue
+        try:
+            output, status = vm.run(command, args.timeout)
+        except ApiError as e:
+            print(e.output + f"cicvm: {e}", file=sys.stderr)
+            continue
+        print(output, end="" if output.endswith("\n") or not output else "\n")
+        if status:
+            print(f"[{status}]")
+
+
+def log(vm: Client, args) -> None:
+    wanted = re.compile(args.grep or "")
+    text, offset = vm.log(args.start)
+    while True:
+        chunk, offset = vm.log(offset)
+        if not chunk:
+            break
+        text += chunk
+    lines = [line for line in text.splitlines() if wanted.search(line)][-args.lines:]
+    emit(args, {"lines": lines, "offset": offset}, "\n".join(lines))
+    rest = ""
+    while args.follow:
+        time.sleep(FOLLOW_INTERVAL)
+        text, offset = vm.log(offset)
+        *whole, rest = (rest + text).split("\n")
+        for line in whole:
+            if wanted.search(line):
+                print(line, flush=True)
+
+
+def wait(vm: Client, args) -> int:
+    line, offset = vm.wait(args.pattern, args.start, args.timeout)
+    emit(args, {"line": line, "offset": offset}, line)
+    return NO_MATCH if line is None else 0
+
+
+def shot(vm: Client, args) -> None:
+    Path(args.file).write_bytes(vm.screenshot())
+    emit(args, {"file": str(Path(args.file).resolve())}, args.file)
+
+
+def key(vm: Client, args) -> None:
+    for name in args.keys:
+        vm.press(name, args.hold)
+
+
+def turn(vm: Client, args) -> None:
+    vm.turn(args.steps)
+
+
+# ---- USB
+
+def usb_plug(vm: Client, args) -> None:
+    reply = vm.plug(args.path, args.usb0)
+    emit(args, reply, reply["mount"])
+
+
+def usb_unplug(vm: Client, args) -> None:
+    vm.unplug()
+
+
+def usb_ls(vm: Client, args) -> None:
+    files = vm.stick_files()
+    emit(args, files, "\n".join(f"{f['size']:>10}  {f['path']}" + "/" * f["folder"] for f in files))
+
+
+def usb_get(vm: Client, args) -> None:
+    data = vm.stick_file(args.path)
+    if args.output:
+        Path(args.output).write_bytes(data)
+    else:
+        sys.stdout.buffer.write(data)
+
+
+# ---- snapshots, EEPROM, engine
+
+def snap_ls(vm: Client, args) -> None:
+    found = vm.snapshots()
+    rows = [(name, f"{s['size'] >> 20} MB", time.strftime("%Y-%m-%d %H:%M", time.localtime(s["created"])))
+            for name, s in found.items()]
+    emit(args, found, table(rows, ("NAME", "SIZE", "CREATED")))
+
+
+def snap_save(vm: Client, args) -> None:
+    vm.save(args.snapshot)
+
+
+def snap_load(vm: Client, args) -> None:
+    ms = vm.restore(args.snapshot)
+    emit(args, {"ms": ms}, f"{args.snapshot} restored in {ms} ms")
+
+
+def snap_rm(vm: Client, args) -> None:
+    vm.delete_snapshot(args.snapshot)
+
+
+def eeprom_read(vm: Client, args) -> None:
+    data = vm.eeprom_read(args.address, args.length)
+    lines = [f"{args.address + i:04x}  {data[i:i + 16].hex(' ')}" for i in range(0, len(data), 16)]
+    emit(args, {"address": args.address, "data": data.hex()}, "\n".join(lines))
+
+
+def eeprom_write(vm: Client, args) -> None:
+    vm.eeprom_write(args.address, bytes.fromhex(args.data))
+
+
+def eeprom_arm(vm: Client, args) -> None:
+    vm.eeprom_faults("; ".join(args.faults))
+
+
+def eeprom_trace(vm: Client, args) -> None:
+    lines = vm.eeprom_trace()
+    emit(args, lines, "\n".join(lines))
+
+
+def warp(vm: Client, args) -> None:
+    vm.set_warp(args.state == "on")
+
+
+def stats(vm: Client, args) -> None:
+    counters = vm.counters()
+    emit(args, counters, "\n".join(f"{name:20} {value}" for name, value in counters.items()))
+
+
+def parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(prog="cicvm", description="Run and drive BMW CIC virtual machines.",
+                                   epilog=f"Exit status: the guest command's own for 'sh', {NO_MATCH} when 'wait' "
+                                          f"finds nothing, {FAILED} when cicvm itself fails.")
+    root.add_argument("-n", "--vm", default=os.environ.get("CICVM_VM", "default"), help="VM name [default]")
+    root.add_argument("--agent", default=os.environ.get("CICVM_AGENT", ""),
+                      help="name shown in the activity log [$CICVM_AGENT]")
+    root.add_argument("--json", action="store_true", help="print JSON")
+    root.add_argument("--version", action="version", version=f"cicvm {__version__}")
+    commands = root.add_subparsers(metavar="COMMAND", required=True)
+
+    def add(group, name: str, action, summary: str):
+        sub = group.add_parser(name, help=summary, description=summary)
+        sub.set_defaults(action=action)
+        return sub
+
+    def nested(name: str, summary: str):
+        return commands.add_parser(name, help=summary, description=summary) \
+            .add_subparsers(metavar="COMMAND", required=True)
+
+    c = add(commands, "up", up, "start a VM and wait until it is usable")
+    c.add_argument("--cold", action="store_true", help="boot instead of resuming the 'ready' snapshot")
+    add(commands, "down", down, "stop a VM")
+    add(commands, "reboot", reboot, "cut the power and boot again, keeping the flash and EEPROM")
+    add(commands, "ls", ls, "list the VMs")
+
+    c = add(commands, "sh", sh, "run a command in the guest's root shell")
+    c.add_argument("-t", "--timeout", type=float, default=60, metavar="S")
+    c.add_argument("command", nargs=argparse.REMAINDER, help="read from standard input when absent")
+    c = add(commands, "console", console, "open the guest's root shell")
+    c.add_argument("-t", "--timeout", type=float, default=60, metavar="S", help="limit for each command")
+    c = add(commands, "log", log, "print the system log")
+    c.add_argument("-f", "--follow", action="store_true")
+    c.add_argument("-g", "--grep", metavar="REGEX")
+    c.add_argument("-l", "--lines", type=int, default=0, metavar="N", help="only the last N lines")
+    c.add_argument("--from", dest="start", type=int, default=0, metavar="OFFSET")
+    c = add(commands, "wait", wait, "wait for a log line")
+    c.add_argument("pattern", metavar="REGEX")
+    c.add_argument("--from", dest="start", type=int, metavar="OFFSET", help="also search from here [now]")
+    c.add_argument("-t", "--timeout", type=float, default=60, metavar="S")
+
+    c = add(commands, "shot", shot, "save the display as PNG")
+    c.add_argument("file", nargs="?", default="screen.png")
+    c = add(commands, "key", key, "press iDrive keys")
+    c.add_argument("keys", nargs="+", choices=KEYS, metavar="KEY", help=", ".join(KEYS))
+    c.add_argument("--hold", type=float, default=0.1, metavar="S")
+    c = add(commands, "turn", turn, "turn the iDrive knob")
+    c.add_argument("steps", type=int, help="positive is clockwise")
+
+    usb = nested("usb", "USB sticks")
+    c = add(usb, "plug", usb_plug, "plug a folder or a disk image, print its mount point")
+    c.add_argument("path")
+    c.add_argument("--usb0", action="store_true", help="also reachable as /fs/usb0, its path in the car")
+    add(usb, "unplug", usb_unplug, "unmount and remove the stick")
+    add(usb, "ls", usb_ls, "list the files of the last stick, with what the CIC wrote")
+    c = add(usb, "get", usb_get, "copy a file out of the last stick")
+    c.add_argument("path")
+    c.add_argument("-o", "--output", metavar="FILE")
+
+    snap = nested("snap", "snapshots of a running VM")
+    add(snap, "ls", snap_ls, "list snapshots")
+    for name, action, summary in (("save", snap_save, "take a snapshot"), ("load", snap_load, "go back to a snapshot"),
+                                  ("rm", snap_rm, "delete a snapshot")):
+        add(snap, name, action, summary).add_argument("snapshot", metavar="NAME")
+
+    eeprom = nested("eeprom", "the emulated EEPROM")
+    c = add(eeprom, "read", eeprom_read, "print bytes")
+    c.add_argument("address", type=integer)
+    c.add_argument("length", type=integer, nargs="?", default=16)
+    c = add(eeprom, "write", eeprom_write, "set bytes, without the guest")
+    c.add_argument("address", type=integer)
+    c.add_argument("data", help="hexadecimal")
+    add(eeprom, "arm", eeprom_arm, "make the guest's next writes fail, and restart the trace") \
+        .add_argument("faults", nargs="*", metavar="FAULT", help="see docs/agents.md; none to disarm")
+    add(eeprom, "trace", eeprom_trace, "print the accesses since the last 'arm'")
+
+    add(commands, "warp", warp, "skip the time the guest spends idle").add_argument("state", choices=("on", "off"))
+    add(commands, "stats", stats, "print the engine's counters")
+    add(commands, "activity", activity, "print who did what").add_argument("-a", "--all", action="store_true",
+                                                                          help="for every VM")
+    add(commands, "ui", ui, "open the interface").add_argument("--tab", action="store_true", help="in a browser tab")
+    add(commands, "setup", setup, "download the engine and install the firmware images") \
+        .add_argument("firmware", nargs="?", metavar="DIR", help="folder with ifs.bin and flash.img")
+    add(commands, "doctor", doctor, "check the installation")
+    add(commands, "serve", serve, "run the service in the foreground") \
+        .add_argument("--port", type=int, default=int(os.environ.get("CICVM_PORT", DEFAULT_PORT)))
+    add(commands, "quit", quit_service, "stop every VM and the service")
+    return root
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    args = parser().parse_args(argv)
+    vm = Client(args.vm, args.agent)
+    try:
+        if args.action in (serve, setup):
+            return args.action(args)
+        if args.action is not quit_service:
+            vm.ensure_service()
+        return args.action(vm, args) or 0
+    except ApiError as e:
+        if e.output:
+            print(e.output)
+        print(f"cicvm: {e}", file=sys.stderr)
+    except (OSError, ValueError, SetupError, re.error) as e:
+        print(f"cicvm: {e}", file=sys.stderr)
+    except KeyboardInterrupt:
+        pass
+    return FAILED

@@ -1,0 +1,57 @@
+# Engine
+
+The engine is QEMU 11.1.2 for SH-4 with a CIC board. `engine/overlay` holds new files, `engine/patches` the changes to QEMU:
+
+| Patch | Purpose |
+| --- | --- |
+| `0001-cic-machine` | board, SH7785 peripherals, monitor commands |
+| `0002-sh4-tlb` | address space switches without a TLB flush |
+| `0003-timer-snapshot` | timer state in the snapshots |
+| `0004-idle` | sleep in the kernel's idle loop, optional time skip |
+| `0005-windows-copy-without-symlinks` | build without the symbolic link privilege |
+| `0006-gdb-breakpoints` | breakpoints that also stop chained code |
+
+## What makes it fast
+
+**Address spaces.** QNX passes messages between processes, so it switches address space thousands of times a second. QEMU drops its host translation tables on each switch. Here the tables of recent address spaces are set aside and swapped back in. Translated code does not depend on the address space, so it is never duplicated.
+
+**Idle.** The CIC kernel has no sleep instruction: its idle thread loops on a kernel call. The processor sleeps after 100 uninterrupted passes. Sleeping at once would delay work that the kernel finishes from this loop.
+
+`cicvm warp on` skips idle time instead of sleeping through it. The guest's clock then runs ahead of real time.
+
+`cicvm stats` prints counters for both.
+
+## Starting the CIC
+
+Some CIC programs have deadlines at start-up, and a slow or busy computer misses them. cicvm therefore boots with `-icount`: the guest's clock follows the instructions it executes, so the start is the same on every computer. The VM is then saved and resumed in an engine that follows real time.
+
+`HmiMain` also has a race at start-up. A high-priority thread spins until another one has finished an initialisation, and so keeps it from running: the CIC hangs for good. cicvm boots again when this happens.
+
+The last job of a start, `check_metrics.sh`, writes to the terminal of the root shell. cicvm takes the `ready` snapshot after it.
+
+`cicvm reboot` does the same from the current flash and EEPROM.
+
+## Known limits
+
+- When the computer is too slow, QEMU merges timer ticks and the guest's clock falls behind.
+- `libc` on the CIC has a race: its resource manager can use a connection before it is filled in. `devc-sersci`, the driver of the shell, very rarely crashes from it. `cicvm sh` then fails with a message; load a snapshot or reboot.
+
+## Monitor commands
+
+| Command | Purpose |
+| --- | --- |
+| `cic_snap save\|load\|write FILE\|read FILE\|verify\|info` | snapshot in memory, or to a file |
+| `cic_e2p get\|set\|arm\|trace\|status` | EEPROM content and faults |
+| `cic_warp on\|off` | idle time skip |
+| `cic_stats` | counters |
+
+## Build
+
+In an MSYS2 MINGW64 shell:
+
+```sh
+pacman -S --needed base-devel git mingw-w64-x86_64-{toolchain,glib2,pixman,ninja,python}
+engine/build.sh
+```
+
+The result is in `engine/dist`, which cicvm uses before an installed engine. It needs a processor with AVX2.

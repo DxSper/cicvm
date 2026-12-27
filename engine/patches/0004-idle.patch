@@ -1,0 +1,65 @@
+--- a/target/sh4/op_helper.c
++++ b/target/sh4/op_helper.c
+@@ -18,6 +18,9 @@
+  */
+ #include "qemu/osdep.h"
+ #include "cpu.h"
++#ifndef CONFIG_USER_ONLY
++#include "hw/sh4/cic_idle.h"
++#endif
+ #include "exec/helper-proto.h"
+ #include "accel/tcg/cpu-ldst.h"
+ #include "accel/tcg/cpu-loop.h"
+@@ -94,8 +97,21 @@
+     raise_exception(env, EXCP_HLT, 0);
+ }
+ 
++/* cic: IDEmu hypercall, handled by the board */
++bool (*sh4_cic_hypercall)(CPUSH4State *env);
++
+ void helper_trapa(CPUSH4State *env, uint32_t tra)
+ {
++#ifndef CONFIG_USER_ONLY
++    if (cic_idle_trap(env, tra)) {
++        env_cpu(env)->halted = 1;
++        raise_exception(env, EXCP_HLT, 0);
++    }
++#endif
++    if (tra == 0xc3 && sh4_cic_hypercall && sh4_cic_hypercall(env)) {
++        env->pc += 2;
++        cpu_loop_exit(env_cpu(env));
++    }
+     env->tra = tra << 2;
+     raise_exception(env, 0x160, 0);
+ }
+--- a/system/cpu-timers.c
++++ b/system/cpu-timers.c
+@@ -100,6 +100,17 @@
+     return ti;
+ }
+ 
++void cpu_skip_clock(int64_t ns)
++{
++    seqlock_write_lock(&timers_state.vm_clock_seqlock,
++                       &timers_state.vm_clock_lock);
++    if (timers_state.cpu_ticks_enabled) {
++        timers_state.cpu_clock_offset += ns;
++    }
++    seqlock_write_unlock(&timers_state.vm_clock_seqlock,
++                       &timers_state.vm_clock_lock);
++}
++
+ /*
+  * enable cpu_get_ticks()
+  * Caller must hold BQL which serves as mutex for vm_clock_seqlock.
+--- a/include/system/cpu-timers.h
++++ b/include/system/cpu-timers.h
+@@ -35,6 +35,8 @@
+  * the time between vm_start and vm_stop
+  */
+ int64_t cpu_get_clock(void);
++/* Move the virtual clock forward. Caller holds the BQL. */
++void cpu_skip_clock(int64_t ns);
+ 
+ void qemu_timer_notify_cb(void *opaque, QEMUClockType type);
+ 
