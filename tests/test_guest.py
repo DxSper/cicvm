@@ -94,6 +94,12 @@ def test_syntax_error_is_reported_at_once(ksh):
         shell.run("ls )", 5)
 
 
+def test_exit_gives_its_status(ksh):
+    shell, replies = ksh
+    replies["echo bye; exit 7"] = ("bye\r\n_X_7_\r\n# ", None)
+    assert shell.run("echo bye; exit 7", 5) == ("bye\n", 7)
+
+
 def test_console_wait(tmp_path):
     log = tmp_path / "console.log"
     log.write_bytes(b"first\r\nsecond value=1\r\npartial val")

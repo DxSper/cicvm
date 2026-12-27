@@ -6,6 +6,8 @@ Everything goes through one local service on `127.0.0.1:7785`. The CLI, the inte
 
 - A command returns when its effect is done. `up` waits for the display and the shell, `usb plug` for the mount.
 - `cicvm sh` returns the exit status of the guest command. cicvm's own failures return 125.
+- The guest shell keeps its directory and variables between commands. `exit` starts a new one.
+- `cicvm test` tries everything an installer needs on a VM of its own, in about three minutes, and returns 0 if all of it works. `--quick` leaves out the reboot.
 - Quote the whole guest command: Git Bash rewrites a separate `/path` argument.
 - `cicvm wait` returns 1 when nothing matched in time.
 - `--json`, before the command, prints JSON.

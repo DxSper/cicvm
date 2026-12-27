@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 import secrets
 import socket
@@ -13,6 +14,7 @@ import psutil
 from .engine import connect
 
 BUSY = 0.9                      # host load above which VMs, of low priority, wait
+INTERRUPT_TIME = 3              # s, for a command to end after Ctrl+C
 
 
 class ShellError(RuntimeError):
@@ -37,8 +39,11 @@ def _host_load(before, after) -> float:
 
 
 class Shell:
-    """The guest's root ksh. Its state (directory, variables) lasts between commands."""
+    """The guest's root ksh. Its state (directory, variables) lasts between commands, until one runs 'exit'."""
 
+    # The first shell belongs to the start-up script, which goes on when it ends. The trap keeps Ctrl+C from ending it.
+    NEST = b"trap : INT; while :; do ksh; echo _X''_$?_; done\n"
+    EXITED = re.compile(rb"_X_(\d+)_")
     INTERRUPT = b"\x03"
     # ksh is back at its prompt without having run the command.
     REFUSED = re.compile(rb"(syntax error: [^\r\n]*)\r*\n(?:\[\d+\] [^\n]*\n)*# $")
@@ -46,6 +51,11 @@ class Shell:
 
     def __init__(self, port: int):
         self._socket = connect(port)
+
+    def nest(self, timeout: float) -> None:
+        """Run commands in a second shell, replaced each time it ends."""
+        self._socket.sendall(self.NEST)
+        self.run("true", timeout)
 
     def run(self, command: str, timeout: float = 60) -> tuple[str, int]:
         """Return (output, exit status)."""
@@ -62,10 +72,10 @@ class Shell:
         typed = b"eval '%s'; echo " % command.encode().replace(b"'", b"'\\''")
         self._socket.sendall(typed + echo + rescue + b"\n")
         data, deadline = b"", time.monotonic() + timeout
-        while not (match := end.search(data)):
+        while not (match := end.search(data) or self.EXITED.search(data)):
             left = deadline - time.monotonic()
             if left <= 0:
-                self._socket.sendall(self.INTERRUPT)
+                self._interrupt()
                 raise CommandTimeout(command, self._clean(data, echo),
                                      _host_load(before, psutil.cpu_times()))
             self._socket.settimeout(left)
@@ -83,6 +93,15 @@ class Shell:
             if self.DRIVER_CRASH.search(data):
                 raise ShellError("the CIC's serial driver crashed: load a snapshot or reboot")
         return self._clean(data[:match.start()], echo), int(match[1])
+
+    def _interrupt(self) -> None:
+        """Stop the command and wait for the prompt: what is typed before it can be lost."""
+        self._socket.sendall(self.INTERRUPT)
+        self._socket.settimeout(INTERRUPT_TIME)
+        data = b""
+        with contextlib.suppress(TimeoutError):
+            while not data.endswith(b"# ") and (chunk := self._socket.recv(65536)):
+                data += chunk
 
     @staticmethod
     def _clean(data: bytes, echo: bytes) -> str:

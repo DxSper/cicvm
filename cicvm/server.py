@@ -302,7 +302,7 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
     @app.delete("/api/vms/{name}/snapshots/{snapshot}", tags=["snapshots"])
     def delete_snapshot(name: str, snapshot: str, agent: Agent = "") -> dict:
         with do(name, agent, f"snap rm {snapshot}"):
-            fleet.get(name).delete_snapshot(snapshot)
+            fleet.get(name, create=True).delete_snapshot(snapshot)
         return {}
 
     # ---- EEPROM and engine

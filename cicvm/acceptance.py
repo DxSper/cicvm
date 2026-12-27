@@ -1,0 +1,130 @@
+"""`cicvm test`: does what an installer needs, on a VM of its own, and checks every result."""
+
+from __future__ import annotations
+
+import contextlib
+import secrets
+import socket
+import tempfile
+import time
+import zlib
+from pathlib import Path
+
+from .client import ApiError, Client
+
+FOLDER = "/mnt/HBpersistence"
+EEPROM_BYTE = 0x1FFF
+FTP = 21
+SCRIPT = """\
+#!/bin/ksh
+cp "$1/token.txt" {marker} || exit 1
+cp "$1/token.txt" "$1/result.txt" || exit 1
+echo installed
+"""
+
+
+class Failed(RuntimeError):
+    pass
+
+
+def expect(what: str, found, wanted) -> None:
+    if found != wanted:
+        raise Failed(f"{what}: {found!r} instead of {wanted!r}")
+
+
+def is_blank(png: bytes) -> bool:
+    """Whether every pixel is the same, or the file is not a PNG."""
+    data, at = b"", 8
+    while at < len(png):
+        length = int.from_bytes(png[at:at + 4], "big")
+        if png[at + 4:at + 8] == b"IDAT":
+            data += png[at + 8:at + 8 + length]
+        at += length + 12
+    try:
+        return len(set(zlib.decompress(data))) < 8
+    except zlib.error:
+        return True
+
+
+class Acceptance:
+    def __init__(self, vm: Client, report):
+        self.token = secrets.token_hex(4)
+        self.vm = Client(f"test-{self.token}", vm.agent, vm.port)
+        self.snapshot = f"test-{self.token}"
+        self.marker = f"{FOLDER}/cicvm-{self.token}"
+        self.report = report
+        self.eeprom = b""
+
+    def run(self, reboot: bool = True) -> bool:
+        steps = [self.boot, self.save, self.usb, self.changes, self.network, self.reboot, self.restore]
+        if not reboot:
+            steps.remove(self.reboot)
+        try:
+            for step in steps:
+                start = time.monotonic()
+                try:
+                    step()
+                except (ApiError, Failed, OSError) as e:
+                    self.report(step.__name__, False, time.monotonic() - start, str(e))
+                    return False
+                self.report(step.__name__, True, time.monotonic() - start, step.__doc__)
+            return True
+        finally:
+            for clean in (lambda: self.vm.delete_snapshot(self.snapshot), self.vm.stop):
+                with contextlib.suppress(ApiError):
+                    clean()
+
+    def sh(self, command: str, status: int = 0) -> str:
+        output, found = self.vm.run(command)
+        expect(f"exit status of '{command}'", found, status)
+        return output.strip()
+
+    def boot(self) -> None:
+        """the shell answers and the display shows a picture"""
+        self.vm.start()
+        expect("uname -s", self.sh("uname -s"), "QNX")
+        self.sh("exit 7", 7)
+        expect("blank display", is_blank(self.vm.screenshot()), False)
+
+    def save(self) -> None:
+        """a snapshot is taken"""
+        self.sh(f"test ! -e {self.marker}")
+        self.eeprom = self.vm.eeprom_read(EEPROM_BYTE, 1)
+        self.vm.save(self.snapshot)
+
+    def usb(self) -> None:
+        """a script on a USB stick writes to the flash and to the stick"""
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "token.txt").write_text(self.token, newline="\n")
+            Path(folder, "install.sh").write_text(SCRIPT.format(marker=self.marker), newline="\n")
+            mount = self.vm.plug(folder, usb0=True)["mount"]
+        expect("script output", self.sh(f"ksh {mount}/install.sh /fs/usb0"), "installed")
+        self.vm.unplug()
+        expect("file on the stick", self.vm.stick_file("result.txt"), self.token.encode())
+
+    def changes(self) -> None:
+        """the new file and the EEPROM byte are listed"""
+        self.vm.eeprom_write(EEPROM_BYTE, bytes([self.eeprom[0] ^ 0xFF]))
+        found = self.vm.changes()
+        expect("new file listed", self.marker in found["added"], True)
+        expect("EEPROM byte listed", any(a <= EEPROM_BYTE <= b for a, b in found["eeprom"]), True)
+
+    def network(self) -> None:
+        """an open port of the CIC answers"""
+        port = self.vm.connect([(0, FTP)])["ports"][str(FTP)]
+        with socket.create_connection(("127.0.0.1", port), 10) as connection:
+            connection.settimeout(20)
+            expect("FTP greeting", connection.recv(4), b"220 ")
+        self.vm.disconnect()
+
+    def reboot(self) -> None:
+        """the flash and the EEPROM keep their contents"""
+        self.vm.reboot()
+        expect("file in the flash", self.sh(f"cat {self.marker}"), self.token)
+        expect("EEPROM byte", self.vm.eeprom_read(EEPROM_BYTE, 1)[0], self.eeprom[0] ^ 0xFF)
+
+    def restore(self) -> None:
+        """the snapshot undoes everything"""
+        self.vm.restore(self.snapshot)
+        self.sh(f"test ! -e {self.marker}")
+        expect("EEPROM byte", self.vm.eeprom_read(EEPROM_BYTE, 1), self.eeprom)

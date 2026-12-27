@@ -14,6 +14,7 @@ import webbrowser
 from pathlib import Path
 
 from . import __version__
+from .acceptance import Acceptance
 from .client import DEFAULT_PORT, ApiError, Client
 from .knob import KEYS
 from .paths import Paths, SetupError
@@ -66,6 +67,14 @@ def setup(args) -> int:
         install_firmware(paths, Path(args.firmware))
     print("\n".join(paths.problems()) or "ready")
     return FAILED if paths.problems() else 0
+
+
+def test(vm: Client, args) -> int:
+    def report(step: str, passed: bool, seconds: float, text: str) -> None:
+        emit(args, {"step": step, "passed": passed, "seconds": round(seconds, 1), "text": text},
+             f"{'ok' if passed else 'FAILED':6}  {step:8} {seconds:6.1f} s  {text}")
+
+    return 0 if Acceptance(vm, report).run(reboot=not args.quick) else FAILED
 
 
 def serve(args) -> int:
@@ -436,6 +445,8 @@ def parser() -> argparse.ArgumentParser:
     add(commands, "setup", setup, "download the engine and install the firmware images") \
         .add_argument("firmware", nargs="?", metavar="DIR", help="folder with ifs.bin and flash.img")
     add(commands, "doctor", doctor, "check the installation")
+    add(commands, "test", test, "check everything an installer needs, on a VM of its own") \
+        .add_argument("--quick", action="store_true", help="without the reboot, which takes minutes")
     add(commands, "serve", serve, "run the service in the foreground") \
         .add_argument("--port", type=int, default=int(os.environ.get("CICVM_PORT", DEFAULT_PORT)))
     add(commands, "quit", quit_service, "stop every VM and the service")

@@ -25,6 +25,7 @@ SETTLE_TIMEOUT = 900
 GUEST_IP = "10.0.2.15"
 ADAPTER_DRIVER = "/lib/dll/devn-asix.so"
 ADAPTER_TIMEOUT = 20
+SERVER_TIMEOUT = 20
 FTP, TELNET = 21, 23
 STICK_TIMEOUT = 240
 READY_SNAPSHOT = "ready"
@@ -162,6 +163,7 @@ class VM:
                 if not self.knob.announce():
                     raise Wedged("the display did not accept the controller")
                 self._settle()
+                self._shell.nest(SHELL_SILENCE)
                 return
             except Wedged:
                 if attempt == BOOT_ATTEMPTS or not self.alive:
@@ -492,12 +494,12 @@ class VM:
                     self._wait_for_adapter(deadline)
                 interface = new.pop()
                 self._sh(f"ifconfig {interface} {GUEST_IP} netmask 255.255.255.0 up")
+                self._start_servers({guest for _, guest in ports})
             except Exception:
                 self._detach_network()
                 raise
             forwards = re.findall(rf"HOST_FORWARD\]\s+\S+\s+127\.0\.0\.1\s+(\d+)\s+{re.escape(GUEST_IP)}\s+(\d+)",
                                   self._engine.monitor("info usernet"))
-            self._start_servers({guest for _, guest in ports})
             self.network = {"interface": interface, "address": GUEST_IP,
                             "ports": {int(guest): int(host) for host, guest in sorted(forwards)}}
             return self.network
@@ -516,6 +518,14 @@ class VM:
                 self._sh("devc-pty -n 8")
             if "inetd" not in running:
                 self._sh("inetd")
+            deadline = time.monotonic() + SERVER_TIMEOUT
+            while not ports & {FTP, TELNET} <= self._listening():
+                if time.monotonic() > deadline:
+                    raise VMError("the CIC's FTP and Telnet servers did not start")
+                time.sleep(0.2)
+
+    def _listening(self) -> set[int]:
+        return {int(port) for port in re.findall(r"\*\.(\d+)\s.*LISTEN", self._sh("netstat -an"))}
 
     def disconnect(self) -> None:
         with self.reserve("net unplug"):

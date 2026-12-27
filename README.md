@@ -66,7 +66,8 @@ The first `up` boots the CIC, which takes a few minutes. Later ones resume from 
 | `snap` | save, load, list, remove, prune |
 | `eeprom` | read, write, faults, trace |
 | `warp` `stats` | idle time skip, engine counters |
-| `activity` `ui` `doctor` | who did what, interface, installation check |
+| `doctor` `test` | installation check, and a full trial: USB install, network, reboot, restore |
+| `activity` `ui` | who did what, interface |
 
 `-n NAME` selects another VM, `--json` prints JSON. `cicvm COMMAND --help` has the details.
 
