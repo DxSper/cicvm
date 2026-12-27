@@ -29,7 +29,7 @@ cicvm usb get result.txt                # what the CIC wrote on the stick
 cicvm snap load clean                   # next run starts from the same state
 ```
 
-`snap load` restores memory, CPU, devices, flash and EEPROM. Snapshots are shared by all VMs. They belong to one engine and firmware: with another, take them again.
+`snap load` restores memory, CPU, devices, flash and EEPROM. Snapshots are shared by all VMs. They belong to one engine and firmware: with another, take them again. `cicvm snap prune` then deletes the old ones.
 
 ## Waiting for the log without missing a line
 

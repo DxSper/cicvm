@@ -39,12 +39,18 @@ def integer(text: str) -> int:
     return int(text, 0)
 
 
+def size_mb(files: list[Path]) -> int:
+    return sum(f.stat().st_size for f in files) >> 20
+
+
 # ---- service
 
 def doctor(vm: Client, args) -> int:
     health = vm.health()
     lines = [f"{key:9} {health[key]}" for key in ("version", "engine", "firmware", "home")]
     lines += [f"missing   {problem}" for problem in health["problems"]] or ["ready"]
+    if not health["problems"] and (old := size_mb(Paths.locate().stale_snapshots())):
+        lines.append(f"{old} MB of snapshots belong to another engine or firmware: cicvm snap prune removes them")
     emit(args, health, "\n".join(lines))
     return FAILED if health["problems"] else 0
 
@@ -221,6 +227,8 @@ def usb_get(vm: Client, args) -> None:
     data = vm.stick_file(args.path)
     if args.output:
         Path(args.output).write_bytes(data)
+    elif b"\0" in data and sys.stdout.isatty():
+        raise ValueError(f"{args.path} is a binary file: add -o FILE")
     else:
         sys.stdout.buffer.write(data)
 
@@ -245,6 +253,18 @@ def snap_load(vm: Client, args) -> None:
 
 def snap_rm(vm: Client, args) -> None:
     vm.delete_snapshot(args.snapshot)
+
+
+def snap_prune(vm: Client, args) -> None:
+    paths = Paths.locate()
+    paths.check()
+    old = paths.stale_snapshots()
+    freed = size_mb(old)
+    for file in old:
+        file.unlink()
+    for folder in {file.parent for file in old}:
+        folder.rmdir()
+    emit(args, {"freed_mb": freed}, f"{freed} MB freed")
 
 
 def eeprom_read(vm: Client, args) -> None:
@@ -339,6 +359,8 @@ def parser() -> argparse.ArgumentParser:
     for name, action, summary in (("save", snap_save, "take a snapshot"), ("load", snap_load, "go back to a snapshot"),
                                   ("rm", snap_rm, "delete a snapshot")):
         add(snap, name, action, summary).add_argument("snapshot", metavar="NAME")
+
+    add(snap, "prune", snap_prune, "delete the snapshots of other engines and firmware, which cannot be loaded")
 
     eeprom = nested("eeprom", "the emulated EEPROM")
     c = add(eeprom, "read", eeprom_read, "print bytes")

@@ -82,3 +82,8 @@ class Paths:
             info = (self.firmware / name).stat()
             digest.update(f"{name} {info.st_size} {info.st_mtime_ns}".encode())
         return self.home / "snapshots" / digest.hexdigest()[:12]
+
+    def stale_snapshots(self) -> list[Path]:
+        """Snapshots of another engine or firmware: nothing can load them."""
+        current = self.snapshots()
+        return [f for f in current.parent.glob("*/*") if f.is_file() and f.parent != current]

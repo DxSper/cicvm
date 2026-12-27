@@ -1,10 +1,11 @@
 import hashlib
 import io
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 
-from cicvm import __version__, setup
+from cicvm import __version__, cli, setup
 from cicvm.paths import ENGINE_EXE, ENGINE_STAMP, Paths, SetupError
 
 
@@ -46,3 +47,22 @@ def test_damaged_engine_is_refused(paths, release):
     with pytest.raises(SetupError, match="damaged"):
         setup.install_engine(paths)
     assert not paths.engine.exists()
+
+
+def test_only_snapshots_of_other_engines_are_pruned(paths, monkeypatch, capsys):
+    monkeypatch.setattr(Paths, "locate", lambda: paths)
+    for file in (paths.engine, paths.ifs, paths.flash):
+        file.parent.mkdir(exist_ok=True)
+        file.write_bytes(b"one")
+    paths.engine.with_name(ENGINE_STAMP).write_text(__version__)
+    old = paths.snapshots()
+    paths.engine.write_bytes(b"two")
+    current = paths.snapshots()
+    for folder in (old, current):
+        folder.mkdir(parents=True)
+        (folder / "ready.snap").write_bytes(b"x")
+
+    cli.snap_prune(None, SimpleNamespace(json=False))
+    assert capsys.readouterr().out == "0 MB freed\n"
+    assert not old.exists()
+    assert (current / "ready.snap").is_file()
