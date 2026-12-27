@@ -33,7 +33,7 @@ cd "$build/out"
 [ -f build.ninja ] || "$source/configure" \
   --target-list=sh4-softmmu --without-default-features --enable-tcg \
   --disable-docs --disable-werror --disable-tools --disable-guest-agent --disable-rust \
-  --disable-install-blobs --disable-debug-info --disable-containers --disable-download \
+  --disable-install-blobs --disable-debug-info --disable-containers \
   --extra-cflags="-O3 -march=x86-64-v3 -ffile-prefix-map=$(cygpath -m "$source")/="
 ninja ${JOBS:+-j$JOBS} qemu-system-sh4.exe
 
