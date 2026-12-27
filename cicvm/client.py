@@ -123,7 +123,7 @@ class Client:
         self._vm("DELETE")
 
     def run(self, command: str, timeout: float = 60) -> tuple[str, int]:
-        """Run one line in the guest's root shell. Return (output, exit status)."""
+        """Run a command in the guest's root shell. Return (output, exit status)."""
         reply = self._vm("POST", "/run", {"command": command, "timeout": timeout})
         return reply["output"], reply["status"]
 

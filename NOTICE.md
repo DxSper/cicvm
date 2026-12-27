@@ -6,7 +6,7 @@ It builds on:
 
 - [QEMU](https://www.qemu.org) 11.1.2, GPL-2.0. `engine/build.sh` downloads the official release and applies `engine/overlay` and `engine/patches`. Each release carries the QEMU source it was built from.
 - [IDEmu](https://github.com/herrbimmer/IDEmu), whose SH7785 and CIC board models for QEMU are GPL-2.0-or-later. The descriptions of the iDrive telegrams and of the GPS greeting also come from its research. Required Notice: Copyright 2026 IDEmu contributors.
-- [bmw-cic-emulator](https://github.com/isaacrivas10/bmw-cic-emulator), GPL-2.0-or-later patches: the ideas of per-ASID translation tables and of sleeping in the idle loop.
+- [bmw-cic-emulator](https://github.com/isaacrivas10/bmw-cic-emulator), GPL-2.0-or-later patches: the ideas of per-ASID translation tables and of sleeping in the idle loop. The address translation of `ocbp` and `ocbwb` (`engine/patches/0008`) follows its patch 0009.
 
 The Windows engine ships with GLib, GNU libiconv, gettext's libintl, PCRE2, winpthreads and zlib, unmodified, from the [MSYS2](https://packages.msys2.org) packages.
 

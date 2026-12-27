@@ -181,7 +181,7 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
 
     @app.post("/api/vms/{name}/run", tags=["guest"])
     def run(name: str, body: Command, agent: Agent = "") -> dict:
-        """Run one line in the guest's root shell."""
+        """Run a command in the guest's root shell."""
         with do(name, agent, f"sh {shlex.quote(body.command)}") as event:
             output, code = fleet.get(name).run(body.command, body.timeout)
             event["detail"] = f"status {code}" if code else ""

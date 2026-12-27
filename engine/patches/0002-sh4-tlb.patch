@@ -535,24 +535,7 @@
      }
 --- a/target/sh4/translate.c
 +++ b/target/sh4/translate.c
-@@ -1580,6 +1580,16 @@
-            it is safe to simply ignore them. */
-         return;
-     case 0x0083: /* pref @Rn */
-+        /* cic: PREF */
-+        if (!IS_USER(ctx)) {
-+            TCGLabel *skip = gen_new_label();
-+            TCGv t = tcg_temp_new();
-+            tcg_gen_brcondi_i32(TCG_COND_GEU, REG(B11_8), 0xe0000000, skip);
-+            tcg_gen_andi_i32(t, REG(B11_8), 0xc0000000);
-+            tcg_gen_brcondi_i32(TCG_COND_EQ, t, 0x80000000, skip);
-+            tcg_gen_qemu_ld_i32(t, REG(B11_8), ctx->memidx, MO_UB);
-+            gen_set_label(skip);
-+        }
-         return;
-     case 0x00d3: /* prefi @Rn */
-         CHECK_SH4A
-@@ -1717,7 +1727,7 @@
+@@ -1717,7 +1717,7 @@
          CHECK_FPU_ENABLED
          CHECK_FPSCR_PR_0
          gen_helper_fsrra_FT(FREG(B11_8), tcg_env, FREG(B11_8));

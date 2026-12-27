@@ -35,6 +35,8 @@ class Shell:
     """The guest's root ksh. Its state (directory, variables) lasts between commands."""
 
     INTERRUPT = b"\x03"
+    # ksh is back at its prompt without having run the command.
+    REFUSED = re.compile(rb"(syntax error: [^\r\n]*)\r*\n# $")
     DRIVER_CRASH = re.compile(rb"\(devc-sersci\) terminated")
 
     def __init__(self, port: int):
@@ -43,8 +45,6 @@ class Shell:
 
     def run(self, command: str, timeout: float = 60) -> tuple[str, int]:
         """Return (output, exit status)."""
-        if "\n" in command:
-            raise ShellError("the command must fit on one line")
         self._count += 1
         # Quotes split the marker in the typed line, so that its echo cannot match.
         echo = b"_E''%d_$?_" % self._count
@@ -54,7 +54,8 @@ class Shell:
         rescue = b" || { echo _L''%d_ >&2; exec >&2; }" % self._count
         self.drain()
         before = psutil.cpu_times()
-        self._socket.sendall(command.encode() + b"; echo " + echo + rescue + b"\n")
+        # Braces: ksh reads all the lines before it runs them, and "&" or "#" may end the command.
+        self._socket.sendall(b"{ " + command.encode() + b"\n}; echo " + echo + rescue + b"\n")
         data, deadline = b"", time.monotonic() + timeout
         while not (match := end.search(data)):
             left = deadline - time.monotonic()
@@ -72,6 +73,8 @@ class Shell:
             data += chunk
             if lost in data:
                 raise ShellError(f"the CIC's shell lost the output of: {command} (it works again)")
+            if refused := self.REFUSED.search(data.partition(echo)[2]):
+                raise ShellError(refused[1].decode("latin-1"))
             if self.DRIVER_CRASH.search(data):
                 raise ShellError("the CIC's serial driver crashed: load a snapshot or reboot")
         return self._clean(data[:match.start()], echo), int(match[1])

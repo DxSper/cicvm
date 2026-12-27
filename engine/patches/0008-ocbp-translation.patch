@@ -1,0 +1,50 @@
+--- a/target/sh4/helper.h
++++ b/target/sh4/helper.h
+@@ -10,6 +10,7 @@
+ DEF_HELPER_3(movcal, void, env, i32, i32)
+ DEF_HELPER_1(discard_movcal_backup, void, env)
+ DEF_HELPER_2(ocbi, void, env, i32)
++DEF_HELPER_2(ocbp, void, env, i32)
+ 
+ DEF_HELPER_3(macl, void, env, s32, s32)
+ DEF_HELPER_3(macw, void, env, s32, s32)
+--- a/target/sh4/op_helper.c
++++ b/target/sh4/op_helper.c
+@@ -24,6 +24,7 @@
+ #include "exec/helper-proto.h"
+ #include "accel/tcg/cpu-ldst.h"
+ #include "accel/tcg/cpu-loop.h"
++#include "accel/tcg/probe.h"
+ #include "fpu/softfloat.h"
+ 
+ #ifndef CONFIG_USER_ONLY
+@@ -151,6 +152,12 @@
+     }
+ }
+ 
++/* Raise the TLB exceptions of a read, without reading: the address may be a device. */
++void helper_ocbp(CPUSH4State *env, uint32_t address)
++{
++    probe_read(env, address, 1, cpu_mmu_index(env_cpu(env), false), GETPC());
++}
++
+ void helper_ocbi(CPUSH4State *env, uint32_t address)
+ {
+     unsigned mmu_idx = cpu_mmu_index(env_cpu(env), false);
+--- a/target/sh4/translate.c
++++ b/target/sh4/translate.c
+@@ -1575,9 +1575,11 @@
+         return;
+     case 0x00a3: /* ocbp @Rn */
+     case 0x00b3: /* ocbwb @Rn */
+-        /* These instructions are supposed to do nothing in case of
+-           a cache miss. Given that we only partially emulate caches
+-           it is safe to simply ignore them. */
++        /*
++         * No cache to write back, but the address is still translated: QNX
++         * uses "ocbp" to load a page into the UTLB before it reads from it.
++         */
++        gen_helper_ocbp(tcg_env, REG(B11_8));
+         return;
+     case 0x0083: /* pref @Rn */
+         return;
