@@ -128,7 +128,7 @@ class Client:
         return reply["output"], reply["status"]
 
     def changes(self) -> dict[str, list]:
-        """What differs in the flash and EEPROM from the last snapshot saved or loaded."""
+        """What differs in the flash, disk and EEPROM from the last snapshot saved or loaded."""
         return self._vm("GET", "/changes")
 
     def log(self, start: int = 0) -> tuple[str, int]:

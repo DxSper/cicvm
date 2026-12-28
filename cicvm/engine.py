@@ -16,11 +16,13 @@ from pathlib import Path
 
 import psutil
 
+from . import disk
 from .paths import Paths
 
 LOOPBACK = "127.0.0.1"
 IFS_ADDRESS = 0x08010000
 ENTRY_POINT = 0x880138E0
+DISK_ADDRESS = 0x60000000       # the disk is memory that the CIC does not know of
 LOG, FRAME = "console.log", "frame.rgb"      # in the run directory
 RAM_MB = 384
 JIT_CACHE_MB = 96
@@ -114,10 +116,11 @@ def _kill_with_parent(process: subprocess.Popen) -> Callable[[], None]:
 
 
 class Engine:
-    """One running QEMU. Guest flash writes stay in its memory."""
+    """One running QEMU. What the guest writes to its flash and disk stays in its memory."""
 
     def __init__(self, paths: Paths, rundir: Path, knob_in: int, knob_out: int,
-                 steady: bool = False, flash: Path | None = None):
+                 steady: bool = False, flash: Path | None = None,
+                 disk_image: Path | None = None):
         self._output = rundir / "engine.log"
         monitor, self.gps_port, self.shell_port = free_ports(3)
         serial = "socket,id={id},host=127.0.0.1,port={port},server=on,wait=off"
@@ -132,11 +135,14 @@ class Engine:
             "-device", f"loader,file={_quote(paths.ifs)},addr={IFS_ADDRESS:#x},force-raw=on",
             "-device", f"loader,addr={ENTRY_POINT:#x},cpu-num=0",
         ]
+        if disk_image:
+            command += ["-device", f"loader,file={_quote(disk_image)},addr={DISK_ADDRESS:#x},force-raw=on"]
         if steady:
             command += ["-icount", STEADY_CLOCK]
         env = {k: v for k, v in os.environ.items() if not k.startswith("CIC_")}
         env |= {
             "CIC_NORESET": "1", "CIC_FLASH_VOLATILE": "1", "CIC_FRAME": str(rundir / FRAME),
+            "CIC_DISK_MB": str(disk.SIZE_MB),
             "CIC_INPUT": f"{LOOPBACK}:{knob_in}", "CIC_OUTPUT": f"{LOOPBACK}:{knob_out}",
         }
         flags = 0

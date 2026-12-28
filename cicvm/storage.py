@@ -1,4 +1,4 @@
-"""What a VM changed in its flash and EEPROM."""
+"""What a VM changed in its flash, disk and EEPROM."""
 
 import re
 

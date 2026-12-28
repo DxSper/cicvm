@@ -10,10 +10,10 @@ import threading
 import time
 from pathlib import Path
 
-from . import fat, storage
+from . import disk, fat, storage
 from .console import READY, SETTLED, Console
 from .display import Display
-from .engine import FRAME, LOG, Engine
+from .engine import DISK_ADDRESS, FRAME, LOG, Engine
 from .guest import CommandTimeout, Gps, LostOutput, Shell, ShellError
 from .knob import Knob
 from .paths import Paths
@@ -78,7 +78,7 @@ class VM:
         self._power = threading.Lock()      # held while an engine starts or the VM is stopped for good
         self._stopped = False
         self._saved_knob = (0, 0)
-        self._baseline: dict | None = None      # flash and EEPROM at the last snapshot
+        self._baseline: dict | None = None      # files and EEPROM at the last snapshot
 
     # ---- state
 
@@ -140,10 +140,11 @@ class VM:
             try:
                 ready = self._snapshot_file(READY_SNAPSHOT)
                 if cold or not ready.is_file():
-                    self._boot()
-                    self._baseline = self._storage()
-                    self._write_snapshot(ready)
-                    self._shutdown()
+                    with self._kept("disk") as blank:
+                        blank.write_bytes(disk.build())
+                        self._boot(disk_image=blank)
+                        self._baseline = self._storage()
+                        self._write_snapshot(ready)
                 self._launch()
                 self._read_snapshot(ready)
             except Exception as e:
@@ -152,10 +153,21 @@ class VM:
                 raise
             self.state = "ready"
 
-    def _boot(self, flash: Path | None = None, eeprom: bytes = b"") -> None:
+    @contextlib.contextmanager
+    def _kept(self, kind: str):
+        """A file for one start, outside the run directory, which each launch empties."""
+        file = self.paths.home / "run" / f"{self.name}.{kind}"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            yield file
+        finally:
+            self._shutdown()        # the engine holds the file open
+            file.unlink(missing_ok=True)
+
+    def _boot(self, disk_image: Path, flash: Path | None = None, eeprom: bytes = b"") -> None:
         """Boot with a steady clock: against real time, a slow computer misses the guest's deadlines."""
         for attempt in range(1, BOOT_ATTEMPTS + 1):
-            self._launch(steady=True, flash=flash)
+            self._launch(True, flash, disk_image)
             self._set_eeprom(0, eeprom)
             try:
                 self._await_ready()
@@ -170,14 +182,15 @@ class VM:
                     raise
                 self._shutdown()
 
-    def _launch(self, steady: bool = False, flash: Path | None = None) -> None:
+    def _launch(self, steady: bool = False, flash: Path | None = None, disk_image: Path | None = None) -> None:
         with self._power:
             if self._stopped:
                 raise VMError(f"{self.name} was stopped")
             shutil.rmtree(self.rundir, ignore_errors=True)
             self.rundir.mkdir(parents=True, exist_ok=True)
             self.knob = Knob()
-            self._engine = Engine(self.paths, self.rundir, self.knob.in_port, self.knob.out_port, steady, flash)
+            self._engine = Engine(self.paths, self.rundir, self.knob.in_port, self.knob.out_port,
+                                  steady, flash, disk_image)
             self.display = Display(self.rundir / FRAME)
             self._gps = Gps(self._engine.gps_port)
             self._shell: Shell | None = None
@@ -224,21 +237,20 @@ class VM:
         raise Wedged("the guest does not answer on its shell")
 
     def reboot(self) -> None:
-        """Cut the power and boot again. The flash and the EEPROM keep their contents."""
+        """Cut the power and boot again. The flash, the disk and the EEPROM keep their contents."""
         with self.reserve("reboot"):
             self._require()
             self._require_nothing_plugged()
             with contextlib.suppress(ShellError):
                 self._shell.run("sync", 10)
-            flash = self.paths.home / "run" / f"{self.name}.flash"
-            state = flash.with_suffix(".snap")
+            state = self.paths.home / "run" / f"{self.name}.snap"
             try:
-                eeprom = self._copy_storage(flash)
-                self._shutdown()
-                self.state = "starting"
-                self._boot(flash, eeprom)
-                self._write_snapshot(state)
-                self._shutdown()
+                with self._kept("flash") as flash, self._kept("disk") as disk_image:
+                    eeprom = self._copy_storage(flash, disk_image)
+                    self._shutdown()
+                    self.state = "starting"
+                    self._boot(disk_image, flash, eeprom)
+                    self._write_snapshot(state)
                 self._launch()
                 self._read_snapshot(state)
                 self.loaded = ""
@@ -247,12 +259,11 @@ class VM:
                 self.state, self.error = "failed", str(e)
                 raise
             finally:
-                flash.unlink(missing_ok=True)
                 self._remove_snapshot(state)
             self.state = "ready"
 
-    def _copy_storage(self, flash: Path) -> bytes:
-        """Write the current flash to a file and return the EEPROM."""
+    def _copy_storage(self, flash: Path, disk_image: Path) -> bytes:
+        """Write the current flash and disk to files and return the EEPROM."""
         monitor = self._engine.monitor
         with open(self.paths.flash, "rb") as f:
             header = f.read(FLASH_HEADER)
@@ -262,6 +273,7 @@ class VM:
             monitor(f'pmemsave 0 {size} "{flash.as_posix()}"')
             with open(flash, "rb") as f:
                 if f.read(FLASH_HEADER) == header:
+                    monitor(f'pmemsave {DISK_ADDRESS:#x} {disk.SIZE_MB << 20} "{disk_image.as_posix()}"')
                     return self.eeprom_read(0, EEPROM_SIZE)
             monitor("cont")     # The chip was writing: it answers with its status.
             time.sleep(0.2)
@@ -398,7 +410,7 @@ class VM:
                 "eeprom": self._read_eeprom(0, EEPROM_SIZE).hex()}
 
     def changes(self) -> dict[str, list]:
-        """Files of the flash and EEPROM ranges that differ from the last snapshot saved or loaded."""
+        """Files of the flash and disk, and EEPROM ranges, that differ from the last snapshot saved or loaded."""
         with self.reserve("changes"):
             self._require()
             if self._baseline is None:

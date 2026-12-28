@@ -32,12 +32,14 @@ enum {
     PCIB,                   /* Carmine interrupt (PCI INTA of slot 5): QNX irq 2 = IRL 2 = INTEVT 0x240 */
     PCIA,                   /* FPGA interrupt (PCI INTA): QNX irq 10 (kernel vector 106) = IRL 10 = INTEVT 0x340 */
     USB_PCI,                /* USB host controller interrupt (PCI slot 2): QNX irq 4 = IRL 4 = INTEVT 0x280 (pci.cfg: setirq -s 2 -i 4) */
+    IDE,                    /* disk drives behind the FPGA: QNX irq 12 = IRL 12 = INTEVT 0x380 */
     NR_SOURCES,
 };
 
 #define FPGA_IRL 10
 #define CARMINE_IRL 2
 #define USB_IRL 4
+#define IDE_IRL 12
 
 static struct intc_vect vectors[] = {
     INTC_VECT(WDT, 0x560),
@@ -50,6 +52,7 @@ static struct intc_vect vectors[] = {
     INTC_VECT(SCIF2, 0x980), INTC_VECT(SCIF3, 0x9a0),
     INTC_VECT(PCIB, 0x200 + CARMINE_IRL * 0x20),
     INTC_VECT(PCIA, 0x200 + FPGA_IRL * 0x20),     /* IRL n = INTEVT 0x200 + n*0x20 (QNX id callout) */
+    INTC_VECT(IDE, 0x200 + IDE_IRL * 0x20),
     INTC_VECT(USB_PCI, 0x200 + USB_IRL * 0x20),   /* USB host (slot 2) = IRL 4 = INTEVT 0x280 */
 };
 
@@ -62,7 +65,7 @@ static struct intc_prio_reg prio_registers[] = {
     { 0xffd40000, 0, 32, 8, { TMU0, TMU1, TMU2_TUNI, TMU2_TICPI } },       /* INT2PRI0 */
     { 0xffd40008, 0, 32, 8, { SCIF0, SCIF1, SCIF2, SCIF3 } },              /* INT2PRI2 */
     { 0xffd4000c, 0, 32, 8, { 0, 0, WDT, 0 } },                            /* INT2PRI3 */
-    { 0xffd40100, 0, 32, 8, { PCIA, PCIB, USB_PCI, 0 } },                     /* not a real register: it declares the sources, enabled in cic_init */
+    { 0xffd40100, 0, 32, 8, { PCIA, PCIB, USB_PCI, 0 } },                  /* not a real register: it declares the sources, enabled in cic_init */
 };
 
 static struct intc_desc intc;
@@ -73,13 +76,13 @@ static struct intc_desc intc;
  * be > 0x0f000000 for the callout to accept the event.
  */
 static uint32_t irl_mask = 0xffffffff;
-static bool pci_line[3];                       /* 0 = FPGA (IRL 10), 1 = Carmine (IRL 2), 2 = USB (IRL 4) */
-static const int pci_irl[3] = { FPGA_IRL, CARMINE_IRL, USB_IRL };
-static const int pci_src[3] = { PCIA, PCIB, USB_PCI };
+static const int pci_irl[] = { FPGA_IRL, CARMINE_IRL, USB_IRL, IDE_IRL };
+static const int pci_src[] = { PCIA, PCIB, USB_PCI, IDE };
+static bool pci_line[ARRAY_SIZE(pci_irl)];
 
 static void fpga_update(void)
 {
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < ARRAY_SIZE(pci_irl); i++) {
         qemu_set_irq(intc.irqs[pci_src[i]], pci_line[i] && !(irl_mask & (1u << (31 - pci_irl[i]))));
     }
 }
@@ -101,9 +104,9 @@ static void st_write(void *o, hwaddr a, uint64_t v, unsigned sz) { }
 static const MemoryRegionOps st_ops = { .read = st_read, .write = st_write, .endianness = DEVICE_NATIVE_ENDIAN,
                                         .valid.min_access_size = 4, .valid.max_access_size = 4 };
 
-static void fpga_irq_set(void *o, int n, int level)   /* n = 0 FPGA, 1 Carmine, 2 USB */
+static void fpga_irq_set(void *o, int n, int level)   /* n: index in pci_irl */
 {
-    if (n >= 0 && n < 3) {
+    if (n >= 0 && n < ARRAY_SIZE(pci_irl)) {
         pci_line[n] = level;
     }
     fpga_update();
@@ -187,5 +190,5 @@ void cic_soc_init(MemoryRegion *sysmem, SuperHCPU *cpu, MachineState *machine)
     }
     cic_pci_init(rootmem, qemu_allocate_irq(fpga_irq_set, NULL, 0), qemu_allocate_irq(fpga_irq_set, NULL, 1),
                  qemu_allocate_irq(fpga_irq_set, NULL, 2));
-
+    cic_ata_init(rootmem, qemu_allocate_irq(fpga_irq_set, NULL, 3));
 }

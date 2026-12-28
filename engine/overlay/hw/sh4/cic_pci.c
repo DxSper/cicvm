@@ -635,9 +635,10 @@ static uint32_t fpga_special(CicPciMem *s, hwaddr a, bool *hit)
     switch (a) {
     case 0x8001c:                                       /* byte index into the MLB core version */
         return mlb_ver[mlb_idx_v & 3];
-    /* FPGA IDE (0x60000 master, 0x800000 slave): no disk -> status 0 */
-    case 0x6005c: case 0x60070: case 0x80005c: case 0x800070:
+    case 0x6005c: case 0x60070:                         /* DVD drive: absent */
         return 0;
+    case 0x800040 ... 0x80005c: case 0x800078:
+        return cic_ata_read((a - 0x800040) / 4);
     /* IPC core (0xB0000): 0xB0034 is an indexed register (dev-ipc writes 0,4,5,6 and reads the byte):
      * 0 = module (0x0A), 4/5/6 = version year/week/revision (requires >= 04 49 2A) */
     case 0xb0010: return ipc_data_read();
@@ -673,6 +674,7 @@ static void fpga_write(void *o, hwaddr a, uint64_t v, unsigned size)
     case 0xb0010: ipc_data_write(v); return;
     case 0xb0014: ipc_cmd(v); return;
     case 0xb0018: return;
+    case 0x800040 ... 0x80005c: case 0x800078: cic_ata_write((a - 0x800040) / 4, v); return;
     case 0xb001c: ipc.mask = v; ipc_irq(); return;
     case 0xb0034:
         if (v == 0) {

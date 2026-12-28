@@ -12,7 +12,7 @@ The CIC is the computer behind the iDrive screen of BMWs built around 2008 to 20
 ![The cicvm interface](docs/images/interface.png)
 
 - Root shell on the CIC, with exit status, from your own terminal
-- Snapshots of the whole machine, flash and EEPROM included
+- Snapshots of the whole machine: flash, hard disk and EEPROM included
 - USB sticks made from a folder, and files read back from them
 - Display, iDrive controller and system log, live
 - EEPROM write faults, to test code that must survive a power cut
@@ -23,7 +23,7 @@ The CIC is the computer behind the iDrive screen of BMWs built around 2008 to 20
 You need Windows 10 or later, a 64-bit processor with AVX2, Python 3.11 and two images, `ifs.bin` and `flash.img`. Build the images with [IDEmu](https://github.com/herrbimmer/IDEmu) from software you are entitled to use: it writes them to its `cic` folder. None is distributed here.
 
 ```sh
-pip install https://github.com/DxSper/cicvm/releases/download/v1.3.0/cicvm-1.3.0-py3-none-any.whl
+pip install https://github.com/DxSper/cicvm/releases/download/v1.4.0/cicvm-1.4.0-py3-none-any.whl
 cicvm setup path/to/IDEmu/cic
 ```
 
@@ -58,7 +58,7 @@ The first `up` boots the CIC, which takes a few minutes. Later ones resume from 
 | --- | --- |
 | `up` `down` `pause` `reboot` `ls` | power |
 | `sh` `console` | root shell: one command, or a session |
-| `changes` | what an installer changed in the flash and EEPROM |
+| `changes` | what an installer changed in the flash, hard disk and EEPROM |
 | `log` `wait` | system log: read, follow, wait for a line |
 | `shot` `key` `turn` | display and iDrive |
 | `usb` | plug, unplug, list and get files |

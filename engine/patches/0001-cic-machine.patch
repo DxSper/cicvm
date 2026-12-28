@@ -20,7 +20,7 @@
  ))
  sh4_ss.add(when: 'CONFIG_R2D', if_true: files('r2d.c'))
  
-+sh4_ss.add(when: 'CONFIG_CIC', if_true: files('cic.c', 'cic_soc.c', 'cic_scif.c', 'cic_pci.c', 'cic_snap.c', 'cic_idle.c'))
++sh4_ss.add(when: 'CONFIG_CIC', if_true: files('cic.c', 'cic_soc.c', 'cic_scif.c', 'cic_pci.c', 'cic_ata.c', 'cic_snap.c', 'cic_idle.c'))
  hw_arch += {'sh4': sh4_ss}
 --- a/hmp-commands.hx
 +++ b/hmp-commands.hx

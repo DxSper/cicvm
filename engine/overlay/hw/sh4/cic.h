@@ -10,4 +10,8 @@ void cic_soc_init(MemoryRegion *sysmem, SuperHCPU *cpu, MachineState *machine);
 /* supply voltage reported by the IOC on channel 2 (status byte 5), in decivolts; 0 = default (CIC_VOLT or 11.6 V) */
 extern volatile int cic_ioc_volt;
 void cic_pci_init(MemoryRegion *sysmem, qemu_irq irq_fpga, qemu_irq irq_carmine, qemu_irq irq_usb);
+/* hard disk registers in the FPGA: 0-7 command block, 14 control */
+void cic_ata_init(MemoryRegion *sysmem, qemu_irq irq);
+uint32_t cic_ata_read(unsigned reg);
+void cic_ata_write(unsigned reg, uint32_t v);
 #endif

@@ -374,7 +374,7 @@ def parser() -> argparse.ArgumentParser:
     add(commands, "down", down, "stop a VM")
     add(commands, "pause", pause, "freeze a VM, which then uses no processor; any command resumes it")
     add(commands, "resume", resume, "let a paused VM run again")
-    add(commands, "reboot", reboot, "cut the power and boot again, keeping the flash and EEPROM")
+    add(commands, "reboot", reboot, "cut the power and boot again, keeping the flash, disk and EEPROM")
     add(commands, "ls", ls, "list the VMs")
 
     c = add(commands, "sh", sh, "run a command in the guest's root shell")
@@ -382,7 +382,7 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("command", nargs=argparse.REMAINDER, help="read from standard input when absent")
     c = add(commands, "console", console, "open the guest's root shell")
     c.add_argument("-t", "--timeout", type=float, default=60, metavar="S", help="limit for each command")
-    add(commands, "changes", changes, "list what changed in the flash and EEPROM since the last snapshot")
+    add(commands, "changes", changes, "list what changed in the flash, disk and EEPROM since the last snapshot")
     c = add(commands, "log", log, "print the system log")
     c.add_argument("-f", "--follow", action="store_true")
     c.add_argument("-g", "--grep", metavar="REGEX")

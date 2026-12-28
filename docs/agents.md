@@ -34,7 +34,7 @@ cicvm snap load clean                   # next run starts from the same state
 exit $status
 ```
 
-`snap save` and `snap load` need the stick unplugged. `snap load` restores memory, CPU, devices, flash and EEPROM. Snapshots are shared by all VMs. They belong to one engine and firmware: with another, take them again. `cicvm snap prune` then deletes the old ones.
+`snap save` and `snap load` need the stick unplugged. `snap load` restores memory, CPU, devices, flash, hard disk and EEPROM. Snapshots are shared by all VMs. They belong to one engine and firmware: with another, take them again. `cicvm snap prune` then deletes the old ones.
 
 ## What did my installer change?
 
@@ -84,6 +84,12 @@ Any other language can use the HTTP API. Its reference is on <http://127.0.0.1:7
 - QNX on the CIC has few tools: no `wc`, `sed`, `printf` or `date`. Use `ksh` built-ins.
 - A plugged folder becomes a FAT16 image. The CIC writes to the image, never to your folder.
 - `usb plug --usb0` makes the stick reachable as `/fs/usb0` too, its path in the car.
+
+## Hard disk
+
+A VM has a 128 MB hard disk, with the partitions the CIC expects and nothing on them. `/mnt/hbuser`, `/mnt/hbmedia` and `/mnt/hbdebug` can be written to. The CIC mounts `/mnt/hbdata` and `/mnt/hbcddb` read-only: `mount -uw /mnt/hbdata` changes that until the next boot.
+
+`/mnt/hbnavi` is not mounted. The navigation starts when it is, crashes without its maps, and the CIC then restarts.
 
 ## Network
 

@@ -12,12 +12,13 @@ from pathlib import Path
 
 from .client import ApiError, Client
 
-FOLDER = "/mnt/HBpersistence"
+FLASH, DISK = "/mnt/HBpersistence", "/mnt/hbuser"
 EEPROM_BYTE = 0x1FFF
 FTP = 21
 SCRIPT = """\
 #!/bin/ksh
-cp "$1/token.txt" {marker} || exit 1
+cp "$1/token.txt" {flash} || exit 1
+cp "$1/token.txt" {disk} || exit 1
 cp "$1/token.txt" "$1/result.txt" || exit 1
 echo installed
 """
@@ -51,7 +52,7 @@ class Acceptance:
         self.token = secrets.token_hex(4)
         self.vm = Client(f"test-{self.token}", vm.agent, vm.port)
         self.snapshot = f"test-{self.token}"
-        self.marker = f"{FOLDER}/cicvm-{self.token}"
+        self.files = [f"{folder}/cicvm-{self.token}" for folder in (FLASH, DISK)]
         self.report = report
         self.eeprom = b""
 
@@ -86,27 +87,31 @@ class Acceptance:
         self.sh("exit 7", 7)
         expect("blank display", is_blank(self.vm.screenshot()), False)
 
+    def no_files(self) -> None:
+        for file in self.files:
+            self.sh(f"test ! -e {file}")
+
     def save(self) -> None:
         """a snapshot is taken"""
-        self.sh(f"test ! -e {self.marker}")
+        self.no_files()
         self.eeprom = self.vm.eeprom_read(EEPROM_BYTE, 1)
         self.vm.save(self.snapshot)
 
     def usb(self) -> None:
-        """a script on a USB stick writes to the flash and to the stick"""
+        """a script on a USB stick writes to the flash, the disk and the stick"""
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, "token.txt").write_text(self.token, newline="\n")
-            Path(folder, "install.sh").write_text(SCRIPT.format(marker=self.marker), newline="\n")
+            Path(folder, "install.sh").write_text(SCRIPT.format(flash=self.files[0], disk=self.files[1]), newline="\n")
             mount = self.vm.plug(folder, usb0=True)["mount"]
         expect("script output", self.sh(f"ksh {mount}/install.sh /fs/usb0"), "installed")
         self.vm.unplug()
         expect("file on the stick", self.vm.stick_file("result.txt"), self.token.encode())
 
     def changes(self) -> None:
-        """the new file and the EEPROM byte are listed"""
+        """the new files and the EEPROM byte are listed"""
         self.vm.eeprom_write(EEPROM_BYTE, bytes([self.eeprom[0] ^ 0xFF]))
         found = self.vm.changes()
-        expect("new file listed", self.marker in found["added"], True)
+        expect("new files listed", [file for file in self.files if file in found["added"]], self.files)
         expect("EEPROM byte listed", any(a <= EEPROM_BYTE <= b for a, b in found["eeprom"]), True)
 
     def network(self) -> None:
@@ -118,13 +123,14 @@ class Acceptance:
         self.vm.disconnect()
 
     def reboot(self) -> None:
-        """the flash and the EEPROM keep their contents"""
+        """the flash, the disk and the EEPROM keep their contents"""
         self.vm.reboot()
-        expect("file in the flash", self.sh(f"cat {self.marker}"), self.token)
+        for file in self.files:
+            expect(file, self.sh(f"cat {file}"), self.token)
         expect("EEPROM byte", self.vm.eeprom_read(EEPROM_BYTE, 1)[0], self.eeprom[0] ^ 0xFF)
 
     def restore(self) -> None:
         """the snapshot undoes everything"""
         self.vm.restore(self.snapshot)
-        self.sh(f"test ! -e {self.marker}")
+        self.no_files()
         expect("EEPROM byte", self.vm.eeprom_read(EEPROM_BYTE, 1), self.eeprom)
