@@ -408,6 +408,7 @@ async function turn(steps) {
 }
 
 for (const button of document.querySelectorAll("[data-key]")) button.onclick = () => send({ key: button.dataset.key });
+for (const button of document.querySelectorAll("[data-volume]")) button.onclick = () => send({ volume: +button.dataset.volume });
 
 let grip = 0;
 function rotate(degrees) {

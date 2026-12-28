@@ -576,8 +576,8 @@ static void ipc_tx_commit(void)
         }
         ioc_deliver(NULL);
     }
-    if (len > 2 && ipc.tx[1] == 4) {
-        cic_ioc_received(4, ipc.tx + 2, ipc.tx[0]);
+    if (len > 2 && (ipc.tx[1] == 3 || ipc.tx[1] == 4)) {
+        cic_ioc_received(ipc.tx[1], ipc.tx + 2, ipc.tx[0]);
     }
     if (len >= 8 && ipc.tx[1] == 6) {
         ioc_tunnel_rx(ipc.tx + 2, ipc.tx[0]);
@@ -715,7 +715,6 @@ static void ipc_init(CicPciMem *s)
 }
 
 static uint8_t mlb_idx_v;
-uint8_t cic_mlb_idx_set(uint8_t v) { mlb_idx_v = v; return v; }
 
 static uint32_t fpga_special(CicPciMem *s, hwaddr a, bool *hit)
 {
@@ -724,6 +723,8 @@ static uint32_t fpga_special(CicPciMem *s, hwaddr a, bool *hit)
     switch (a) {
     case 0x8001c:                                       /* byte index into the MLB core version */
         return mlb_ver[mlb_idx_v & 3];
+    case 0x80020 ... 0x8009c:
+        return cic_mlb_read((a - 0x80020) / 0x20, (a & 0x1f) / 4);
     case 0x6005c: case 0x60070:                         /* DVD drive: absent */
         return 0;
     case 0x800040 ... 0x80005c: case 0x800078:
@@ -764,6 +765,7 @@ static void fpga_write(void *o, hwaddr a, uint64_t v, unsigned size)
     case 0xb0014: ipc_cmd(v); return;
     case 0xb0018: return;
     case 0x800040 ... 0x80005c: case 0x800078: cic_ata_write((a - 0x800040) / 4, v); return;
+    case 0x80020 ... 0x8009c: cic_mlb_write((a - 0x80020) / 0x20, (a & 0x1f) / 4, v); return;
     case 0xb001c: ipc.mask = v; ipc_irq(); return;
     case 0xb0034:
         if (v == 0) {
@@ -773,8 +775,7 @@ static void fpga_write(void *o, hwaddr a, uint64_t v, unsigned size)
     }
     if ((a & ~3ULL) == 0x8001c) {
         s->regs[a >> 2] = v;
-        extern uint8_t cic_mlb_idx_set(uint8_t);
-        cic_mlb_idx_set(v & 3);
+        mlb_idx_v = v & 3;
     }
     if (size == 4) { s->regs[a >> 2] = v; return; }
     uint32_t sh = (a & 3) * 8, m = (size == 2 ? 0xffff : 0xff) << sh;

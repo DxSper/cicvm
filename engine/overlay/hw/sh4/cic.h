@@ -18,6 +18,10 @@ void cic_dmac_init(qemu_irq *irq);      /* one per channel */
 void cic_ata_init(MemoryRegion *sysmem, qemu_irq irq);
 uint32_t cic_ata_read(unsigned reg);
 void cic_ata_write(unsigned reg, uint32_t v);
+/* MediaLB core of the FPGA, eight registers for each module */
+void cic_mlb_init(qemu_irq irq);
+uint32_t cic_mlb_read(unsigned module, unsigned reg);
+void cic_mlb_write(unsigned module, unsigned reg, uint32_t v);
 /* The picture that leaves the DSP: UYVY without padding, NULL when it plays nothing. The number changes with it. */
 const uint8_t *cic_dsp_picture(unsigned *width, unsigned *height, uint32_t *number);
 /* firmware that writes its pictures to the video memory */

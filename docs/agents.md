@@ -102,18 +102,28 @@ Any other language can use the HTTP API. Its reference is on <http://127.0.0.1:7
 - A plugged folder becomes a FAT16 image. The CIC writes to the image, never to your folder.
 - `usb plug --usb0` makes the stick reachable as `/fs/usb0` too, its path in the car.
 
-## Controls of the car
+## The car
 
-In the car, the auxiliary processor passes the MOST messages of the controls to `/dev/ipc/ioc/ch4`, and a program that runs beside the HMI reads the iDrive knob there. `cicvm key` and `cicvm turn` send their messages to the HMI and to this channel.
-
-`cicvm most` sends any other message to the channel. It takes the sender, the function and the data, all in hexadecimal:
+cicvm plays the rest of the car on the CIC's MOST network: the iDrive controller, the panel with the volume knob, the steering wheel, and the vehicle with its ignition on. The CIC's own programs find these devices and listen to them, as in the car.
 
 ```console
-$ cicvm most 15:0C C04 01
-$ cicvm most 15:0C C04 00
+$ cicvm turn 2
+$ cicvm key push
+$ cicvm volume 3
+$ cicvm key power
 ```
 
-This is a press on the volume knob, as recorded in a car by bmw-cic-emulator. Only programs that read the channel notice it: the CIC's main process never starts its MOST network in the VM, so its own volume does not change.
+`power` is a press on the volume knob: it mutes the CIC, and a second press brings it back.
+
+`cicvm most` sends any other status message. It takes the sender, the function and the data, all in hexadecimal. This is the steering wheel, one step louder:
+
+```console
+$ cicvm most 15:02 401 00 00 02 01
+```
+
+- The network has the senders `05:00` (vehicle), `15:0C` (panel), `15:02` (steering wheel) and `E5:01` (iDrive). The CIC ignores messages from others.
+- These messages also reach the programs that read `/dev/ipc/ioc/ch4`, such as those that take the iDrive knob from the HMI.
+- The VM has no amplifier. The CIC handles the volume, but nothing plays sound.
 
 ## Hard disk
 

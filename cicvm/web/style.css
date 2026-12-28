@@ -128,7 +128,8 @@ dd { font-variant-numeric: tabular-nums; }
 
 #controller { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 #controller > button { padding: 6px 0; font-size: 11px; letter-spacing: .02em; }
-#controller > button:last-child { grid-column: 2; }
+#controller > [data-key=back] { grid-column: 2; }
+#controller > [data-volume="-1"] { grid-column: 1; }
 #dial { position: relative; grid-column: 1 / -1; justify-self: center; width: 128px; aspect-ratio: 1; margin: 6px 0; touch-action: none; }
 #grip { position: absolute; inset: 0; border-radius: 50%; background: repeating-conic-gradient(light-dark(#c7c7cc, #48484a) 0 2deg, light-dark(#dedee3, #3a3a3c) 2deg 10deg); cursor: grab; mask: radial-gradient(#0000 53px, #000 54px); }
 #grip:active { cursor: grabbing; }

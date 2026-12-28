@@ -61,13 +61,13 @@ def test_a_stopped_vm_refuses_work(app, http):
 def test_the_next_operation_resumes_a_paused_vm(app, http):
     vm, sent = app.state.fleet.get("a", create=True), []
     vm.state, vm._engine = "ready", SimpleNamespace(alive=True, monitor=sent.append, usage=dict, stop=lambda: None)
-    vm.knob = SimpleNamespace(turn=lambda steps: sent.append(steps), close=lambda: None)
-    vm._gps = vm.knob
+    vm.car = SimpleNamespace(turn=lambda steps: sent.append(steps), close=lambda: None, quiet=False)
+    vm._gps = vm.car
     vm._shell = None
     assert http.post("/api/vms/a/pause").status_code == 200
-    assert http.get("/api/vms/a").json()["paused"]
+    assert http.get("/api/vms/a").json()["paused"] and vm.car.quiet
     http.post("/api/vms/a/input", json={"turn": 2})
-    assert not http.get("/api/vms/a").json()["paused"]
+    assert not http.get("/api/vms/a").json()["paused"] and not vm.car.quiet
     http.post("/api/vms/a/resume")
     assert sent == ["stop", "cont", 2]
 

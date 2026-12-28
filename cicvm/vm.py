@@ -15,11 +15,11 @@ import time
 from pathlib import Path, PurePosixPath
 
 from . import disk, fat, storage
+from .car import Car
 from .console import READY, SETTLED, Console
 from .display import Display
 from .engine import DISK_ADDRESS, FRAME, LOG, LOOPBACK, Engine, free_ports
 from .guest import CommandTimeout, Gps, LostOutput, Shell, ShellError
-from .knob import Knob
 from .paths import Paths
 from .phone import ANDROID_AUTO, Phone
 from .video import Video, Viewer
@@ -27,6 +27,7 @@ from .video import Video, Viewer
 BOOT_SILENCE = 300             # a start that logs nothing for this long is stuck
 BOOT_ATTEMPTS = 3
 SHELL_SILENCE = 90
+HMI_TIMEOUT = 120
 SETTLE_TIMEOUT = 900
 GUEST_IP = "10.0.2.15"
 ADAPTER_DRIVER = "/lib/dll/devn-asix.so"
@@ -99,7 +100,7 @@ class VM:
         self._lock = threading.RLock()
         self._power = threading.Lock()      # held while an engine starts or the VM is stopped for good
         self._stopped = False
-        self._saved_knob = (0, 0)
+        self._saved_car = (0, 0, 0, False)
         self._baseline: dict | None = None      # files and EEPROM at the last snapshot
 
     # ---- state
@@ -125,7 +126,7 @@ class VM:
             raise VMError(f"{self.name} is not running")
         if self.paused:
             self._engine.monitor("cont")
-            self.paused = False
+            self.paused = self.car.quiet = False
         return self._engine
 
     def _require_nothing_plugged(self) -> None:
@@ -197,7 +198,7 @@ class VM:
             try:
                 self._await_ready()
                 self._open_shell()
-                if not self.knob.announce():
+                if not self.car.wait_for_hmi(HMI_TIMEOUT):
                     raise Wedged("the display did not accept the controller")
                 self._settle()
                 self._shell.nest(SHELL_SILENCE)
@@ -213,8 +214,8 @@ class VM:
                 raise VMError(f"{self.name} was stopped")
             shutil.rmtree(self.rundir, ignore_errors=True)
             self.rundir.mkdir(parents=True, exist_ok=True)
-            self.knob = Knob()
-            self._engine = Engine(self.paths, self.rundir, self.knob.in_port, self.knob.out_port,
+            self.car = Car()
+            self._engine = Engine(self.paths, self.rundir, self.car.in_port, self.car.out_port,
                                   steady, flash, disk_image)
             self.display = Display(self.rundir / FRAME)
             self._gps = Gps(self._engine.gps_port)
@@ -321,7 +322,7 @@ class VM:
         self._gps.close()
         if self.video:
             self.video.close()
-        self.knob.close()
+        self.car.close()
         if self._shell:
             self._shell.close()
         if self.phone:
@@ -332,7 +333,7 @@ class VM:
         """Freeze the guest and its clock. The next operation resumes it."""
         with self.reserve("pause"):
             self._require().monitor("stop")
-            self.paused = True
+            self.paused = self.car.quiet = True
 
     def resume(self) -> None:
         self._require()
@@ -352,16 +353,20 @@ class VM:
 
     def turn(self, steps: int) -> None:
         self._require()
-        self.knob.turn(steps)
+        self.car.turn(steps)
 
     def press(self, key: str, hold: float = 0.1) -> None:
         self._require()
-        self.knob.press(key, hold)
+        self.car.press(key, hold)
+
+    def volume(self, steps: int) -> None:
+        self._require()
+        self.car.volume(steps)
 
     def most(self, block: int, instance: int, function: int, data: bytes) -> None:
-        """Send a MOST message as another control of the car would, on channel 4 of the IOC."""
+        """Send a MOST message as a control of the car would."""
         self._require()
-        self.knob.message(block, instance, function, data)
+        self.car.message(block, instance, function, data)
 
     # ---- snapshots
 
@@ -399,9 +404,9 @@ class VM:
         monitor = self._engine.monitor
         self._shell.drain()
         monitor.checked("cic_snap save")
-        self._saved_knob = self.knob.state
+        self._saved_car = self.car.state
         monitor.checked(f"cic_snap write {partial.as_posix()}")
-        beside = json.dumps({"knob": self._saved_knob, "storage": self._baseline})
+        beside = json.dumps({"car": self._saved_car, "storage": self._baseline})
         with SNAPSHOT_FILES:
             partial.replace(target)
             target.with_suffix(".json").write_text(beside)
@@ -413,7 +418,7 @@ class VM:
             self._require_nothing_plugged()
             if name == self.loaded:
                 self._engine.monitor.checked("cic_snap load")
-                self.knob.state = self._saved_knob
+                self.car.state = self._saved_car
                 self.video.cut()
                 self._shell.drain()
             else:
@@ -434,8 +439,8 @@ class VM:
                 raise VMError(f"the snapshot {file.stem} is damaged: {e}") from e
             self.loaded = ""
             self._engine.monitor.checked(f"cic_snap read {file.as_posix()}")
-        self._saved_knob, self._baseline = tuple(beside["knob"]), beside.get("storage")
-        self.knob.state = self._saved_knob
+        self._saved_car, self._baseline = tuple(beside["car"]), beside.get("storage")
+        self.car.state = self._saved_car
         self.video.cut()
 
     def _storage(self) -> dict:

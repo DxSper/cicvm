@@ -7,7 +7,6 @@ import pytest
 
 from cicvm.console import SETTLED, Console
 from cicvm.guest import CommandTimeout, Shell, ShellError, _host_load
-from cicvm.knob import KEYS, Knob
 
 
 @pytest.fixture
@@ -122,39 +121,3 @@ def test_boot_progress(tmp_path):
     assert 0 < Console(log).progress() < 1
     log.write_bytes(SETTLED + b"\n")
     assert Console(log).progress() == 1
-
-
-@pytest.fixture
-def knob():
-    knob = Knob()
-    receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    receiver.bind(("127.0.0.1", knob.in_port))
-    receiver.settimeout(2)
-
-    def receive():
-        while (line := receiver.recv(4096)).startswith(b"c "):
-            pass
-        return bytes.fromhex(line[2:].decode())
-
-    yield knob, receive
-    knob.close()
-    receiver.close()
-
-
-def test_press_is_down_then_up(knob):
-    knob, receive = knob
-    for name, (field, direction, bits) in KEYS.items():
-        knob.press(name, 0)
-        down, up = receive(), receive()
-        assert down[8:10] == up[8:10] == b"\x0c\x20"
-        assert down[15:] == bytes([1, direction, field, bits])
-        assert up[15:] == bytes([0, 0, field, bits])
-        assert up[14] != down[14]
-
-
-def test_turn_moves_one_step_at_a_time(knob):
-    knob, receive = knob
-    start = knob.state[0]
-    knob.turn(-3)
-    positions = [int.from_bytes(receive()[15:17], "big") for _ in range(3)]
-    assert positions == [start - 1, start - 2, start - 3]

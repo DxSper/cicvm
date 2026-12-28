@@ -36,6 +36,7 @@ enum {
     DMAC0, DMAC1,           /* groups of six channels */
     DMINT0, DMINT1, DMINT2, DMINT3, DMINT4, DMINT5, DMINT6, DMINT7, DMINT8, DMINT9, DMINT10, DMINT11,
     IDE,                    /* disk drives behind the FPGA: QNX irq 12 = IRL 12 = INTEVT 0x380 */
+    MLB,                    /* MediaLB core of the FPGA: QNX irq 8 = IRL 8 = INTEVT 0x300 */
     NR_SOURCES,
 };
 
@@ -44,6 +45,7 @@ enum {
 #define USB_IRL 4
 #define IDE_IRL 12
 #define DSP_IRL 0
+#define MLB_IRL 8
 
 static struct intc_vect vectors[] = {
     INTC_VECT(WDT, 0x560),
@@ -62,6 +64,7 @@ static struct intc_vect vectors[] = {
     INTC_VECT(PCIA, 0x200 + FPGA_IRL * 0x20),     /* IRL n = INTEVT 0x200 + n*0x20 (QNX id callout) */
     INTC_VECT(IDE, 0x200 + IDE_IRL * 0x20),
     INTC_VECT(DSP, 0x200 + DSP_IRL * 0x20),
+    INTC_VECT(MLB, 0x200 + MLB_IRL * 0x20),
     INTC_VECT(USB_PCI, 0x200 + USB_IRL * 0x20),   /* USB host (slot 2) = IRL 4 = INTEVT 0x280 */
 };
 
@@ -88,8 +91,8 @@ static struct intc_desc intc;
  * be > 0x0f000000 for the callout to accept the event.
  */
 static uint32_t irl_mask = 0xffffffff;
-static const int pci_irl[] = { FPGA_IRL, CARMINE_IRL, USB_IRL, IDE_IRL, DSP_IRL };
-static const int pci_src[] = { PCIA, PCIB, USB_PCI, IDE, DSP };
+static const int pci_irl[] = { FPGA_IRL, CARMINE_IRL, USB_IRL, IDE_IRL, DSP_IRL, MLB_IRL };
+static const int pci_src[] = { PCIA, PCIB, USB_PCI, IDE, DSP, MLB };
 static bool pci_line[ARRAY_SIZE(pci_irl)];
 
 static void fpga_update(void)
@@ -205,4 +208,5 @@ void cic_soc_init(MemoryRegion *sysmem, SuperHCPU *cpu, MachineState *machine)
                  qemu_allocate_irq(fpga_irq_set, NULL, 2), qemu_allocate_irq(fpga_irq_set, NULL, 4));
     cic_dmac_init(&intc.irqs[DMINT0]);
     cic_ata_init(rootmem, qemu_allocate_irq(fpga_irq_set, NULL, 3));
+    cic_mlb_init(qemu_allocate_irq(fpga_irq_set, NULL, 5));
 }

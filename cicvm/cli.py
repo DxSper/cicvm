@@ -16,8 +16,8 @@ from pathlib import Path
 
 from . import __version__
 from .acceptance import Acceptance
+from .car import KEYS
 from .client import DEFAULT_PORT, ApiError, Client
-from .knob import KEYS
 from .paths import Paths, SetupError
 from .phone import ANDROID_AUTO
 
@@ -254,6 +254,10 @@ def turn(vm: Client, args) -> None:
     vm.turn(args.steps)
 
 
+def volume(vm: Client, args) -> None:
+    vm.volume(args.steps)
+
+
 def most_source(text: str) -> tuple[int, int]:
     block, instance = (int(part, 16) for part in text.split(":"))
     if not (0 <= block <= 0xFF and 0 <= instance <= 0xFF):
@@ -472,7 +476,9 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--hold", type=float, default=0.1, metavar="S")
     c = add(commands, "turn", turn, "turn the iDrive knob")
     c.add_argument("steps", type=int, help="positive is clockwise")
-    c = add(commands, "most", most, "send a MOST message to the programs that read channel 4 of the IOC")
+    c = add(commands, "volume", volume, "turn the volume knob")
+    c.add_argument("steps", type=int, help="positive is louder")
+    c = add(commands, "most", most, "send a MOST status message as a device of the car")
     c.add_argument("source", type=most_source, metavar="BLOCK:INSTANCE", help="sender, in hexadecimal, such as 15:0C")
     c.add_argument("function", type=most_function, help="in hexadecimal, such as C04")
     c.add_argument("data", type=bytes.fromhex, nargs="*", help="bytes in hexadecimal")

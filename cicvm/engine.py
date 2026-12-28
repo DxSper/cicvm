@@ -16,7 +16,7 @@ from pathlib import Path
 
 import psutil
 
-from . import disk
+from . import disk, image
 from .paths import Paths
 
 LOOPBACK = "127.0.0.1"
@@ -122,7 +122,7 @@ def _kill_with_parent(process: subprocess.Popen) -> Callable[[], None]:
 class Engine:
     """One running QEMU. What the guest writes to its flash and disk stays in its memory."""
 
-    def __init__(self, paths: Paths, rundir: Path, knob_in: int, knob_out: int,
+    def __init__(self, paths: Paths, rundir: Path, car_in: int, car_out: int,
                  steady: bool = False, flash: Path | None = None,
                  disk_image: Path | None = None):
         self._output = rundir / "engine.log"
@@ -137,7 +137,7 @@ class Engine:
             "-serial", f"file:{(rundir / LOG).as_posix()}",
             "-chardev", serial.format(id="video", port=self.video_port),
             "-drive", f"if=pflash,format=raw,file={_quote(flash or paths.flash)}",
-            "-device", f"loader,file={_quote(paths.ifs)},addr={IFS_ADDRESS:#x},force-raw=on",
+            "-device", f"loader,file={_quote(image.prepare(paths.ifs, rundir))},addr={IFS_ADDRESS:#x},force-raw=on",
             "-device", f"loader,addr={ENTRY_POINT:#x},cpu-num=0",
         ]
         if disk_image:
@@ -148,7 +148,7 @@ class Engine:
         env |= {
             "CIC_NORESET": "1", "CIC_FLASH_VOLATILE": "1", "CIC_FRAME": str(rundir / FRAME),
             "CIC_DISK_MB": str(disk.SIZE_MB),
-            "CIC_INPUT": f"{LOOPBACK}:{knob_in}", "CIC_OUTPUT": f"{LOOPBACK}:{knob_out}",
+            "CIC_INPUT": f"{LOOPBACK}:{car_in}", "CIC_OUTPUT": f"{LOOPBACK}:{car_out}",
         }
         flags = 0
         if os.name == "nt":

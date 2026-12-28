@@ -1,0 +1,130 @@
+import socket
+
+import pytest
+
+from cicvm import image
+from cicvm.car import (
+    BUTTON,
+    CONFIGURATION,
+    IGNITION,
+    IGNITION_ON,
+    JOIN,
+    KEYS,
+    KNOB,
+    MAX_DATA,
+    PANEL,
+    POWER,
+    VEHICLE,
+    VOLUME,
+    WHEEL,
+    Car,
+    messages,
+)
+
+
+@pytest.fixture
+def cic():
+    """The car, what the CIC receives from it, and what the CIC sends to it."""
+    car = Car()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", car.in_port))
+        s.settimeout(5)
+
+        def received() -> tuple[int, bytes]:
+            line = s.recv(4096).decode()
+            return int(line[2]), bytes.fromhex(line[4:])
+
+        def send(channel: int, frame: str) -> None:
+            s.sendto(f"c {channel} {frame}".encode(), ("127.0.0.1", car.out_port))
+
+        yield car, received, send
+    car.close()
+
+
+def message(received):
+    channel, frame = received()
+    assert channel == 4
+    (block, function, operation, data), = messages(frame)
+    assert operation == 0x0C
+    return block, function, data
+
+
+def test_messages_are_numbered_and_carry_their_length(cic):
+    car, received, _ = cic
+    car.state = (0, 0, 0xFF, False)
+    car.message(*PANEL, POWER, b"\x01")
+    car.message(*VEHICLE, 0x221, b"")
+    assert received() == (4, bytes.fromhex("ff010c0101150c0c040c000100ff01fade"))
+    assert received() == (4, bytes.fromhex("00010b0101050002210c000000fffade"))
+    with pytest.raises(ValueError):
+        car.message(1, 1, 1, bytes(MAX_DATA + 1))
+
+
+def test_a_frame_holds_several_messages():
+    frame = bytes.fromhex("0202" "1001011502000100000500ff0101000401fade"
+                          "140101150c000100000900ff0101000c010c050c04fade")
+    assert list(messages(frame)) == [(WHEEL, 1, 0, bytes.fromhex("0101000401")),
+                                     (PANEL, 1, 0, bytes.fromhex("0101000c010c050c04"))]
+
+
+def test_the_cic_joins_the_network_and_finds_the_car(cic):
+    car, received, send = cic
+    send(3, "03006a931efd010300")
+    assert [received() for _ in JOIN] == [(3, bytes.fromhex(event)) for event in JOIN]
+    assert message(received) == (VEHICLE, IGNITION, IGNITION_ON)
+    send(4, "00010b04010101000001000000fffade")
+    assert message(received) == ((1, 1), 0, bytes(VEHICLE + PANEL + WHEEL + KNOB))
+
+
+def test_a_subscriber_gets_the_present_state(cic):
+    _, received, send = cic
+    send(4, "0201140101150c000100000900ff0101000c010c050c04fade")
+    assert message(received) == (PANEL, VOLUME, bytes(2))
+    assert message(received) == (PANEL, POWER, bytes(1))
+
+
+def test_the_hmi_configures_the_knob(cic):
+    car, received, send = cic
+    assert not car.wait_for_hmi(0)
+    send(4, "4001140101e5010c3000000900ff1d01030000007fff1efade")
+    assert message(received) == (KNOB, CONFIGURATION, bytes([1, 0x1D, 3, 0]))
+    assert message(received)[1] == 0xC10
+    assert car.wait_for_hmi(5)
+
+
+def test_press_is_down_then_up(cic):
+    car, received, _ = cic
+    for name in KEYS.keys() - {"power"}:
+        field, direction, bits = KEYS[name]
+        car.press(name, 0)
+        down, up = message(received), message(received)
+        assert down[:2] == up[:2] == (KNOB, BUTTON)
+        assert down[2][3:] == bytes([1, direction, field, bits])
+        assert up[2][3:] == bytes([0, 0, field, bits])
+        assert up[2][2] != down[2][2]
+    car.press("power", 0)
+    assert [message(received) for _ in range(2)] == [(PANEL, POWER, b"\x01"), (PANEL, POWER, b"\x00")]
+
+
+def test_turn_moves_one_step_at_a_time(cic):
+    car, received, _ = cic
+    start = car.state[0]
+    car.turn(-3)
+    positions = [int.from_bytes(message(received)[2][3:5], "big") for _ in range(3)]
+    assert positions == [start - 1, start - 2, start - 3]
+
+
+def test_volume_goes_by_small_groups_of_steps(cic):
+    car, received, _ = cic
+    car.volume(6)
+    car.volume(-1)
+    turns = [message(received)[2] for _ in range(6)]
+    assert turns == [b"\x02\x04", bytes(2), b"\x02\x02", bytes(2), b"\x01\x01", bytes(2)]
+
+
+def test_the_start_of_the_network_is_restored(tmp_path):
+    source, rundir = tmp_path / "source.bin", tmp_path / "run"
+    rundir.mkdir()
+    for before, after in ((image.SKIPS_MOST, image.STARTS_MOST), (b"other", b"other")):
+        source.write_bytes(b"\x00" + before + b"\x01")
+        assert image.prepare(source, rundir).read_bytes() == b"\x00" + after + b"\x01"

@@ -51,12 +51,22 @@ The DSP firmware of bmw-cic-mmi writes its pictures there itself. `cic_mailbox.c
 
 ## Auxiliary processor
 
-`cic_pci.c` answers for the IOC, the small processor that the CIC talks to through the FPGA: power state, EEPROM, and the messages of the car's controls on channel 4. A line `c 4 <hex>` on the `CIC_INPUT` socket sends a message on that channel, once the driver has room for it; what the CIC sends comes out of `CIC_OUTPUT` in the same form.
+`cic_pci.c` answers for the IOC, the small processor that the CIC talks to through the FPGA: power state, EEPROM, and the MOST network of the car. A line `c 4 <hex>` on the `CIC_INPUT` socket sends a frame on channel 4, once the driver has room for it; what the CIC sends comes out of `CIC_OUTPUT` in the same form.
+
+## MOST network
+
+The CIC is the master of the network, and three parts let it start:
+
+- `cic_mlb.c` has the four modules of the MediaLB core in the FPGA, which the CIC's driver looks for. They carry sound and packets in the car, and nothing here.
+- Channel 3 tells the CIC about the state of the network, and channel 4 carries the messages. `cicvm/car.py` is the other end of both: it announces a ring of two nodes, tells the CIC which function blocks the car has, and answers those who subscribe to them.
+- IDEmu builds the start image for a board without MOST, with a change that skips the network. `cicvm/image.py` undoes it in the copy that each VM starts from.
+
+The CIC takes the ignition as off when it has not heard about it for 5 seconds, so the car repeats it.
 
 ## Known limits
 
-- The main process of the CIC does not start its MOST network, so nothing it does with it works: volume, telephone, amplifier.
-
+- The car answers for the ignition, the speed (zero) and its controls. The CIC keeps asking for the rest: outside temperature, fuel, date and time.
+- There is no amplifier and no telephone.
 - The capture unit always takes the whole picture: the input viewport of `dev-videoctrl` is ignored.
 - The analogue video inputs have no signal, so there is no TV or camera picture.
 - There is no DVD drive.

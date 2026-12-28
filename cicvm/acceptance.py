@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import secrets
 import socket
+import struct
 import tempfile
 import time
 import zlib
@@ -15,6 +16,7 @@ from .client import ApiError, Client
 FLASH, DISK = "/mnt/HBpersistence", "/mnt/hbuser"
 EEPROM_BYTE = 0x1FFF
 FTP = 21
+NOBODY = 0x7F, 0x01, 0x7FF      # a function of the car that no program of the CIC knows
 MESSAGES = 60                   # more than the CIC's driver keeps for a slow reader
 SCRIPT = """\
 #!/bin/ksh
@@ -142,13 +144,14 @@ class Acceptance:
         received = f"/dev/shmem/most-{self.token}"
         reader = self.sh(f"cat /dev/ipc/ioc/ch4 > {received} 2>/dev/null & sleep 1; echo $!").splitlines()[-1]
         for i in range(MESSAGES):
-            self.vm.most(0x15, 0x0C, 0xC04, bytes([i]))
+            self.vm.most(*NOBODY, bytes([i]))
         time.sleep(1)
         self.sh(f"kill {reader}")
         with tempfile.TemporaryDirectory() as folder:
             self.vm.pull(received, Path(folder, "most"))
             data = Path(folder, "most").read_bytes()
-        expect("messages", [m[-1] for m in data.split(b"\xfa\xde")[:-1]], list(range(MESSAGES)))
+        sent = struct.pack(">BBH", *NOBODY)
+        expect("messages", [m[-1] for m in data.split(b"\xfa\xde") if sent in m], list(range(MESSAGES)))
 
     def reboot(self) -> None:
         """the flash, the disk and the EEPROM keep their contents"""

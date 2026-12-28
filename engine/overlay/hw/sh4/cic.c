@@ -186,8 +186,8 @@ static const MemoryRegionOps mmct_ops = {
  *   op 3/4/5: telegram sent by the HMI to FBlock 0xE5 (start with r4 = size; byte r5 at offset r4; end)
  * Telegrams arrive on the Unix datagram socket CIC_INPUT, one line per telegram: "t <hex>" (IDEmu builds them);
  * those the HMI sends to the controller go out as "x <hex>" to the socket CIC_OUTPUT (IDEmu's virtual controller replies).
- * "c <channel> <hex>" is a message on an IPC channel of the IOC, in both directions. Channel 4 carries the MOST messages of
- * the car: the Root listens there for the centre panel and the steering wheel.
+ * "c <channel> <hex>" is a message on an IPC channel of the IOC, in both directions. Channel 3 carries the state of the
+ * MOST network, and channel 4 its messages.
  * On Windows both are UDP on 127.0.0.1 (CIC_INPUT/CIC_OUTPUT = "127.0.0.1:port"); the byte protocol is the same.
  * CIC_INPUT_DEBUG=1 prints each telegram to stderr. */
 #define TEL_MAX 512

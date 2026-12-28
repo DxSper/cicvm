@@ -16,11 +16,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .car import KEYS, MAX_DATA
 from .engine import EngineError
 from .fat import FatError
 from .fleet import Fleet, UnknownVM
 from .guest import CommandTimeout, ShellError
-from .knob import KEYS, MAX_DATA
 from .paths import PACKAGE, Paths, SetupError
 from .phone import ANDROID_AUTO
 from .vm import VM, VMError
@@ -47,6 +47,7 @@ class Command(BaseModel):
 
 class Input(BaseModel):
     turn: int = Field(0, ge=-200, le=200)
+    volume: int = Field(0, ge=-64, le=64)
     key: Literal[tuple(KEYS)] | None = None
     hold: float = Field(0.1, gt=0, le=10)
 
@@ -276,11 +277,14 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
 
     @app.post("/api/vms/{name}/input", tags=["guest"])
     def send_input(name: str, body: Input, agent: Agent = "") -> dict:
-        """Turn the iDrive knob, then press a key."""
+        """Turn the iDrive knob, then the volume knob, then press a key."""
         vm = fleet.get(name)
         if body.turn:
             with do(name, agent, f"turn {body.turn:+}"):
                 vm.turn(body.turn)
+        if body.volume:
+            with do(name, agent, f"volume {body.volume:+}"):
+                vm.volume(body.volume)
         if body.key:
             with do(name, agent, f"key {body.key}"):
                 vm.press(body.key, body.hold)
@@ -288,7 +292,7 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
 
     @app.post("/api/vms/{name}/most", tags=["guest"])
     def most(name: str, body: Message, agent: Agent = "") -> dict:
-        """Send a MOST status message to the programs that read `/dev/ipc/ioc/ch4`."""
+        """Send a MOST status message to the CIC, as a device of the car."""
         with do(name, agent, f"most {body.block:02X}:{body.instance:02X} {body.function:03X} {body.data}".rstrip()):
             fleet.get(name).most(body.block, body.instance, body.function, bytes.fromhex(body.data))
         return {}
