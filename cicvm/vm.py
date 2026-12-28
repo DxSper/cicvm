@@ -358,6 +358,11 @@ class VM:
         self._require()
         self.knob.press(key, hold)
 
+    def most(self, block: int, instance: int, function: int, data: bytes) -> None:
+        """Send a MOST message as another control of the car would, on channel 4 of the IOC."""
+        self._require()
+        self.knob.message(block, instance, function, data)
+
     # ---- snapshots
 
     def snapshots(self) -> dict[str, dict]:

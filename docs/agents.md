@@ -102,6 +102,19 @@ Any other language can use the HTTP API. Its reference is on <http://127.0.0.1:7
 - A plugged folder becomes a FAT16 image. The CIC writes to the image, never to your folder.
 - `usb plug --usb0` makes the stick reachable as `/fs/usb0` too, its path in the car.
 
+## Controls of the car
+
+In the car, the auxiliary processor passes the MOST messages of the controls to `/dev/ipc/ioc/ch4`, and a program that runs beside the HMI reads the iDrive knob there. `cicvm key` and `cicvm turn` send their messages to the HMI and to this channel.
+
+`cicvm most` sends any other message to the channel. It takes the sender, the function and the data, all in hexadecimal:
+
+```console
+$ cicvm most 15:0C C04 01
+$ cicvm most 15:0C C04 00
+```
+
+This is a press on the volume knob, as recorded in a car by bmw-cic-emulator. Only programs that read the channel notice it: the CIC's main process never starts its MOST network in the VM, so its own volume does not change.
+
 ## Hard disk
 
 A VM has a 128 MB hard disk, with the partitions the CIC expects and nothing on them. `/mnt/hbuser`, `/mnt/hbmedia` and `/mnt/hbdebug` can be written to. The CIC mounts `/mnt/hbdata` and `/mnt/hbcddb` read-only: `mount -uw /mnt/hbdata` changes that until the next boot.

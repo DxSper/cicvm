@@ -15,6 +15,7 @@ from .client import ApiError, Client
 FLASH, DISK = "/mnt/HBpersistence", "/mnt/hbuser"
 EEPROM_BYTE = 0x1FFF
 FTP = 21
+MESSAGES = 60                   # more than the CIC's driver keeps for a slow reader
 SCRIPT = """\
 #!/bin/ksh
 cp "$1/token.txt" {flash} || exit 1
@@ -57,7 +58,8 @@ class Acceptance:
         self.eeprom = b""
 
     def run(self, reboot: bool = True) -> bool:
-        steps = [self.boot, self.save, self.usb, self.copies, self.changes, self.network, self.reboot, self.restore]
+        steps = [self.boot, self.save, self.usb, self.copies, self.changes, self.network, self.controls,
+                 self.reboot, self.restore]
         if not reboot:
             steps.remove(self.reboot)
         try:
@@ -134,6 +136,19 @@ class Acceptance:
             connection.settimeout(20)
             expect("FTP greeting", connection.recv(4), b"220 ")
         self.vm.disconnect()
+
+    def controls(self) -> None:
+        """a program reads every MOST message, in order"""
+        received = f"/dev/shmem/most-{self.token}"
+        reader = self.sh(f"cat /dev/ipc/ioc/ch4 > {received} 2>/dev/null & sleep 1; echo $!").splitlines()[-1]
+        for i in range(MESSAGES):
+            self.vm.most(0x15, 0x0C, 0xC04, bytes([i]))
+        time.sleep(1)
+        self.sh(f"kill {reader}")
+        with tempfile.TemporaryDirectory() as folder:
+            self.vm.pull(received, Path(folder, "most"))
+            data = Path(folder, "most").read_bytes()
+        expect("messages", [m[-1] for m in data.split(b"\xfa\xde")[:-1]], list(range(MESSAGES)))
 
     def reboot(self) -> None:
         """the flash, the disk and the EEPROM keep their contents"""

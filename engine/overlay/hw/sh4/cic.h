@@ -9,6 +9,9 @@ void cic_map_dual(MemoryRegion *mr, hwaddr p4);
 void cic_soc_init(MemoryRegion *sysmem, SuperHCPU *cpu, MachineState *machine);
 /* supply voltage reported by the IOC on channel 2 (status byte 5), in decivolts; 0 = default (CIC_VOLT or 11.6 V) */
 extern volatile int cic_ioc_volt;
+/* messages on an IPC channel of the IOC: sent to the CIC, received from it */
+void cic_ioc_send(uint8_t ch, const uint8_t *d, unsigned len);
+void cic_ioc_received(uint8_t ch, const uint8_t *d, unsigned len);
 void cic_pci_init(MemoryRegion *sysmem, qemu_irq irq_fpga, qemu_irq irq_carmine, qemu_irq irq_usb, qemu_irq irq_dsp);
 void cic_dmac_init(qemu_irq *irq);      /* one per channel */
 /* hard disk registers in the FPGA: 0-7 command block, 14 control */

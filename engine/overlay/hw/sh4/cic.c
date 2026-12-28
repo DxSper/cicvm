@@ -186,6 +186,8 @@ static const MemoryRegionOps mmct_ops = {
  *   op 3/4/5: telegram sent by the HMI to FBlock 0xE5 (start with r4 = size; byte r5 at offset r4; end)
  * Telegrams arrive on the Unix datagram socket CIC_INPUT, one line per telegram: "t <hex>" (IDEmu builds them);
  * those the HMI sends to the controller go out as "x <hex>" to the socket CIC_OUTPUT (IDEmu's virtual controller replies).
+ * "c <channel> <hex>" is a message on an IPC channel of the IOC, in both directions. Channel 4 carries the MOST messages of
+ * the car: the Root listens there for the centre panel and the steering wheel.
  * On Windows both are UDP on 127.0.0.1 (CIC_INPUT/CIC_OUTPUT = "127.0.0.1:port"); the byte protocol is the same.
  * CIC_INPUT_DEBUG=1 prints each telegram to stderr. */
 #define TEL_MAX 512
@@ -257,10 +259,12 @@ static void cic_input_line(char *s)
         }
         return;
     }
-    if (s[0] != 't' || s[1] != ' ') {
+    bool ioc = s[0] == 'c' && s[1] == ' ' && s[2] >= '1' && s[2] <= '8' && s[3] == ' ';
+    uint8_t ch = ioc ? s[2] - '0' : 0;                 /* "c <channel> <hex>": message of the IOC on this IPC channel */
+    if (!ioc && (s[0] != 't' || s[1] != ' ')) {
         return;
     }
-    for (s += 2; *s && t.len < TEL_MAX; ) {
+    for (s += ioc ? 4 : 2; *s && t.len < TEL_MAX; ) {
         if (*s == ' ') {
             s++;
             continue;
@@ -271,6 +275,10 @@ static void cic_input_line(char *s)
         }
         t.d[t.len++] = h << 4 | l;
         s += 2;
+    }
+    if (ioc) {
+        cic_ioc_send(ch, t.d, t.len);
+        return;
     }
     if (t.len < 4) {
         return;
@@ -324,16 +332,16 @@ static void *cic_input_thread(void *opaque)
 }
 #endif
 
-/* telegram sent by the HMI to FBlock 0xE5: goes as "x <hex>" to the CIC_OUTPUT socket (IDEmu's), if any */
-static void cic_output_tel(void)
+/* one line "<tag> <hex>" to the CIC_OUTPUT socket, if any */
+static void cic_output_line(const char *tag, const uint8_t *d, unsigned len)
 {
-    char line[8 + TEL_MAX * 2];
-    int n = snprintf(line, sizeof(line), "x ");
-    for (unsigned i = 0; i < tx_len; i++) {
-        n += snprintf(line + n, sizeof(line) - n, "%02x", tx_buf[i]);
+    char line[16 + TEL_MAX * 2];
+    int n = snprintf(line, sizeof(line), "%s ", tag);
+    for (unsigned i = 0; i < MIN(len, TEL_MAX); i++) {
+        n += snprintf(line + n, sizeof(line) - n, "%02x", d[i]);
     }
     if (in_dbg) {
-        fprintf(stderr, "cic: HMI sent to controller: %s\n", line + 2);
+        fprintf(stderr, "cic: sent: %s\n", line);
     }
 #ifdef _WIN32
     if (out_fd >= 0 && out_addr.sin_port) {
@@ -345,6 +353,13 @@ static void cic_output_tel(void)
         sendto(out_fd, line, n, MSG_DONTWAIT, (struct sockaddr *)&out_addr, sizeof(out_addr));
     }
 #endif
+}
+
+void cic_ioc_received(uint8_t ch, const uint8_t *d, unsigned len)
+{
+    char tag[8];
+    snprintf(tag, sizeof(tag), "c %u", ch);
+    cic_output_line(tag, d, len);
 }
 
 static bool cic_hypercall(CPUSH4State *env)
@@ -396,7 +411,7 @@ static bool cic_hypercall(CPUSH4State *env)
         }
         break;
     case 5:                                     /* end: forward to IDEmu */
-        cic_output_tel();
+        cic_output_line("x", tx_buf, tx_len);     /* telegram for FBlock 0xE5 */
         break;
     default:
         return false;

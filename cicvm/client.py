@@ -169,6 +169,10 @@ class Client:
     def turn(self, steps: int) -> None:
         self._vm("POST", "/input", {"turn": steps})
 
+    def most(self, block: int, instance: int, function: int, data: bytes) -> None:
+        """Send a MOST message, for the programs that read `/dev/ipc/ioc/ch4`."""
+        self._vm("POST", "/most", {"block": block, "instance": instance, "function": function, "data": data.hex()})
+
     def connect(self, ports: list[tuple[int, int]] = ()) -> dict:
         """Plug a network adapter. `ports`: (port of this computer or 0 for any, port of the CIC)."""
         return self._vm("POST", "/network", {"ports": list(ports)})

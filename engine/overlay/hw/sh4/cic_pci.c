@@ -15,6 +15,7 @@
 #include "system/runstate.h"
 #include "qemu/log.h"
 #include "qemu/error-report.h"
+#include "qemu/main-loop.h"
 #include "qemu/timer.h"
 #include "qapi/error.h"
 #include "hw/core/sysbus.h"
@@ -197,10 +198,11 @@ static struct {
     IpcFrame rx[IPC_FRAMES];
     int rxh, rxt, rxc;                   /* IOC -> CPU frame queue */
     int rdpos;                           /* read position in the front frame */
+    uint8_t held;                        /* bit c - 1: the driver's queue for channel c is full */
     uint8_t tx[IPC_MAXLEN + 8];
     int txn;
     bool ioc_up;
-    QEMUTimer *t_txdone, *t_ioc, *t_ch2, *t_late;
+    QEMUTimer *t_txdone, *t_ioc, *t_ch2, *t_late, *t_waiting;
     IpcFrame late[8];                    /* delayed IOC replies (EEPROM etc.) */
     int late_n;
     int ioc_pending;                     /* IOC replies to send */
@@ -483,6 +485,70 @@ static void ioc_tunnel_rx(const uint8_t *p, int n)
     }
 }
 
+/*
+ * Messages from outside wait here and leave one at a time, as on the real link: the driver has the time to say that its
+ * queue is full.
+ */
+#define IOC_GAP_MS 3
+static GQueue ioc_waiting = G_QUEUE_INIT;
+static GMutex ioc_waiting_lock;
+
+static IpcFrame *ioc_next(void)
+{
+    IpcFrame *f = NULL;
+    g_mutex_lock(&ioc_waiting_lock);
+    for (GList *l = ioc_waiting.head; l; l = l->next) {
+        IpcFrame *w = l->data;
+        if (!(ipc.held >> (w->d[1] - 1) & 1)) {
+            f = w;
+            g_queue_delete_link(&ioc_waiting, l);
+            break;
+        }
+    }
+    g_mutex_unlock(&ioc_waiting_lock);
+    return f;
+}
+
+static void ioc_deliver(void *o)
+{
+    if (timer_pending(ipc.t_waiting)) {
+        return;
+    }
+    bool busy = ipc.rxc >= 4;
+    IpcFrame *f = busy ? NULL : ioc_next();
+    if (f) {
+        ipc_rx_push(f->d, f->n);
+        g_free(f);
+    }
+    if (f || busy) {
+        timer_mod(ipc.t_waiting, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + IOC_GAP_MS * SCALE_MS);
+    }
+}
+
+/* Called from the input thread. Bottom halves run in any order, so the frame is queued here and only delivered there. */
+void cic_ioc_send(uint8_t ch, const uint8_t *d, unsigned len)
+{
+    if (!len || len > 254) {
+        return;
+    }
+    IpcFrame *f = g_new0(IpcFrame, 1);
+    f->d[0] = len;
+    f->d[1] = ch;
+    memcpy(f->d + 2, d, len);
+    f->n = len + 2;
+    g_mutex_lock(&ioc_waiting_lock);
+    bool room = ipc.ioc_up && g_queue_get_length(&ioc_waiting) < 1024;
+    if (room) {
+        g_queue_push_tail(&ioc_waiting, f);
+    }
+    g_mutex_unlock(&ioc_waiting_lock);
+    if (room) {
+        aio_bh_schedule_oneshot(qemu_get_aio_context(), ioc_deliver, NULL);
+    } else {
+        g_free(f);
+    }
+}
+
 static void ipc_tx_commit(void)
 {
     int len = ipc.txn >= 1 ? ipc.tx[0] + 2 : 0;
@@ -500,6 +566,18 @@ static void ipc_tx_commit(void)
     if (len >= 4 && ipc.tx[1] == 0 && ipc.tx[2] == 0x10 && !ipc.ioc_up) {
         ipc.ioc_up = true;                           /* the IOC answers the first list with its own */
         timer_mod(ipc.t_ioc, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 20 * SCALE_MS);
+    }
+    if (len >= 4 && ipc.tx[1] == 0 && ipc.tx[2] == 0x10) {
+        ipc.held = 0;
+        for (int i = 4; i + 4 <= len; i += 4) {
+            if (ipc.tx[i] >= 1 && ipc.tx[i] <= 8 && !ipc.tx[i + 2]) {
+                ipc.held |= 1 << (ipc.tx[i] - 1);
+            }
+        }
+        ioc_deliver(NULL);
+    }
+    if (len > 2 && ipc.tx[1] == 4) {
+        cic_ioc_received(4, ipc.tx + 2, ipc.tx[0]);
     }
     if (len >= 8 && ipc.tx[1] == 6) {
         ioc_tunnel_rx(ipc.tx + 2, ipc.tx[0]);
@@ -566,10 +644,10 @@ static void ipc_snap(CicSnapIO *io, void *opaque)
     int volt = cic_ioc_volt;
     CIC_SNAP(io, ipc.status); CIC_SNAP(io, ipc.mask); CIC_SNAP(io, ipc.rx);
     CIC_SNAP(io, ipc.rxh); CIC_SNAP(io, ipc.rxt); CIC_SNAP(io, ipc.rxc); CIC_SNAP(io, ipc.rdpos);
-    CIC_SNAP(io, ipc.tx); CIC_SNAP(io, ipc.txn); CIC_SNAP(io, ipc.ioc_up);
+    CIC_SNAP(io, ipc.tx); CIC_SNAP(io, ipc.txn); CIC_SNAP(io, ipc.ioc_up); CIC_SNAP(io, ipc.held);
     CIC_SNAP(io, ipc.late); CIC_SNAP(io, ipc.late_n); CIC_SNAP(io, ipc.ioc_pending);
     cic_snap_timer(io, ipc.t_txdone); cic_snap_timer(io, ipc.t_ioc);
-    cic_snap_timer(io, ipc.t_ch2); cic_snap_timer(io, ipc.t_late);
+    cic_snap_timer(io, ipc.t_ch2); cic_snap_timer(io, ipc.t_late); cic_snap_timer(io, ipc.t_waiting);
     CIC_SNAP(io, e2p); CIC_SNAP(io, e2p_wr_count); CIC_SNAP(io, volt);
     cic_ioc_volt = volt;
 }
@@ -633,6 +711,7 @@ static void ipc_init(CicPciMem *s)
     ipc.t_ioc = timer_new_ns(QEMU_CLOCK_VIRTUAL, ipc_ioc_tick, NULL);
     ipc.t_ch2 = timer_new_ns(QEMU_CLOCK_VIRTUAL, ipc_ch2_tick, NULL);
     ipc.t_late = timer_new_ns(QEMU_CLOCK_VIRTUAL, ipc_late_tick, NULL);
+    ipc.t_waiting = timer_new_ns(QEMU_CLOCK_VIRTUAL, ioc_deliver, NULL);
 }
 
 static uint8_t mlb_idx_v;
@@ -1185,11 +1264,15 @@ static void ipc_reset(void)
     if (!ipc.t_txdone) {
         return;
     }
-    timer_del(ipc.t_txdone); timer_del(ipc.t_ioc); timer_del(ipc.t_ch2); timer_del(ipc.t_late);
+    timer_del(ipc.t_txdone); timer_del(ipc.t_ioc); timer_del(ipc.t_ch2); timer_del(ipc.t_late); timer_del(ipc.t_waiting);
     ipc.status = ipc.mask = 0;
     ipc.rxh = ipc.rxt = ipc.rxc = 0;
     ipc.rdpos = 0; ipc.txn = 0; ipc.late_n = 0;
-    ipc.ioc_up = false;
+    ipc.ioc_up = false; ipc.held = 0;
+    IpcFrame *f;
+    while ((f = ioc_next())) {
+        g_free(f);
+    }
     if (ipc.dev) {
         pci_set_irq(PCI_DEVICE(ipc.dev), 0);
     }

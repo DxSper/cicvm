@@ -49,7 +49,13 @@ The CIC shows these pictures through the capture unit of its graphics chip and l
 
 The DSP firmware of bmw-cic-mmi writes its pictures there itself. `cic_mailbox.c` does it in its place, when the loaded firmware contains the identifier of that interface: a unit in the stream names a page of the CIC's memory, where the CIC gives three buffers and the DSP says which picture is done.
 
+## Auxiliary processor
+
+`cic_pci.c` answers for the IOC, the small processor that the CIC talks to through the FPGA: power state, EEPROM, and the messages of the car's controls on channel 4. A line `c 4 <hex>` on the `CIC_INPUT` socket sends a message on that channel, once the driver has room for it; what the CIC sends comes out of `CIC_OUTPUT` in the same form.
+
 ## Known limits
+
+- The main process of the CIC does not start its MOST network, so nothing it does with it works: volume, telephone, amplifier.
 
 - The capture unit always takes the whole picture: the input viewport of `dev-videoctrl` is ignored.
 - The analogue video inputs have no signal, so there is no TV or camera picture.

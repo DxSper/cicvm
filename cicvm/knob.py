@@ -1,4 +1,8 @@
-"""The iDrive controller as the CIC sees it: MOST telegrams of function block 0xE5."""
+"""The iDrive controller as the CIC sees it: MOST telegrams of function block 0xE5.
+
+The HMI gets them directly. As in the car, programs also read them from `/dev/ipc/ioc/ch4`, where any other message
+can be sent too.
+"""
 
 from __future__ import annotations
 
@@ -12,6 +16,8 @@ BLOCK = 0xE5
 ROTATION, BUTTON, CONFIGURATION = 0xC10, 0xC20, 0xC30
 ANNOUNCE = "000c0701000100000102e501"
 HMI = 0x1D
+STATUS = 0x0C
+MAX_DATA = 238
 
 # name: (field, direction, bits)
 KEYS = {
@@ -29,7 +35,7 @@ class Knob:
         self._socket.settimeout(0.5)
         self.out_port = self._socket.getsockname()[1]
         self.in_port = free_ports(1)[0]
-        self._position, self._count = 0x1000, 0
+        self._position, self._count, self._sent = 0x1000, 0, 0
         self._lock = threading.RLock()
         self._configured = threading.Event()
         self._closed = False
@@ -73,6 +79,17 @@ class Knob:
         time.sleep(hold)
         self.key(name, False)
 
+    def message(self, block: int, instance: int, function: int, data: bytes) -> None:
+        """Send a MOST status message on channel 4 of the IOC."""
+        if len(data) > MAX_DATA:
+            raise ValueError(f"a message holds at most {MAX_DATA} bytes")
+        with self._lock:
+            head = [self._sent, 1, 11 + len(data), 0, 0, block, instance, function >> 8, function & 0xFF,
+                    STATUS, 0, len(data), 0, 0xFF]
+            self._sent = (self._sent + 1) & 0xFF
+        frame = bytes(head) + data + b"\xfa\xde"
+        self._socket.sendto(b"c 4 " + frame.hex().encode(), (LOOPBACK, self.in_port))
+
     def close(self) -> None:
         self._closed = True
         self._socket.close()
@@ -85,8 +102,9 @@ class Knob:
         self._socket.sendto(b"t " + telegram.encode(), (LOOPBACK, self.in_port))
 
     def _status(self, function: int, data: list[int]) -> None:
-        head = [0, 12 + len(data), 2, 0, 1, 2, BLOCK, 1, function >> 8, function & 0xFF, 0x0C, 1]
+        head = [0, 12 + len(data), 2, 0, 1, 2, BLOCK, 1, function >> 8, function & 0xFF, STATUS, 1]
         self._send(bytes(head + data).hex())
+        self.message(BLOCK, 1, function, bytes(data))
 
     def _send_position(self) -> None:
         self._status(ROTATION, [1, HMI, self._next(), self._position >> 8,

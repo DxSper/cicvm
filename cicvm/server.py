@@ -20,7 +20,7 @@ from .engine import EngineError
 from .fat import FatError
 from .fleet import Fleet, UnknownVM
 from .guest import CommandTimeout, ShellError
-from .knob import KEYS
+from .knob import KEYS, MAX_DATA
 from .paths import PACKAGE, Paths, SetupError
 from .phone import ANDROID_AUTO
 from .vm import VM, VMError
@@ -49,6 +49,13 @@ class Input(BaseModel):
     turn: int = Field(0, ge=-200, le=200)
     key: Literal[tuple(KEYS)] | None = None
     hold: float = Field(0.1, gt=0, le=10)
+
+
+class Message(BaseModel):
+    block: int = Field(ge=0, le=0xFF)
+    instance: int = Field(ge=0, le=0xFF)
+    function: int = Field(ge=0, le=0xFFF)
+    data: str = Field("", pattern=r"^([0-9A-Fa-f]{2})*$", max_length=2 * MAX_DATA, description="hexadecimal")
 
 
 class Stick(BaseModel):
@@ -277,6 +284,13 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
         if body.key:
             with do(name, agent, f"key {body.key}"):
                 vm.press(body.key, body.hold)
+        return {}
+
+    @app.post("/api/vms/{name}/most", tags=["guest"])
+    def most(name: str, body: Message, agent: Agent = "") -> dict:
+        """Send a MOST status message to the programs that read `/dev/ipc/ioc/ch4`."""
+        with do(name, agent, f"most {body.block:02X}:{body.instance:02X} {body.function:03X} {body.data}".rstrip()):
+            fleet.get(name).most(body.block, body.instance, body.function, bytes.fromhex(body.data))
         return {}
 
     # ---- USB

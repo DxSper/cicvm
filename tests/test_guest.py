@@ -130,7 +130,13 @@ def knob():
     receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     receiver.bind(("127.0.0.1", knob.in_port))
     receiver.settimeout(2)
-    yield knob, lambda: bytes.fromhex(receiver.recv(4096)[2:].decode())
+
+    def receive():
+        while (line := receiver.recv(4096)).startswith(b"c "):
+            pass
+        return bytes.fromhex(line[2:].decode())
+
+    yield knob, receive
     knob.close()
     receiver.close()
 

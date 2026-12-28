@@ -105,13 +105,28 @@ def test_stream_sends_status(http):
 
 def test_every_command_parses():
     lines = ["up --cold", "-n two down", "sh ls -l /", "log -f -g Error -l 5", "wait READY --from 0 -t 5",
-             "key menu push", "turn -3", "usb plug . --usb0", "usb get a.txt -o b",
+             "key menu push", "turn -3", "most 15:0C C04 01", "most 5:0 221", "usb plug . --usb0", "usb get a.txt -o b",
              "push a.txt /tmp", "pull /tmp/a.txt", "pull /tmp/a.txt b",
              "net plug -p 23 -p 8000:80", "net show", "phone plug --to 6000", "phone show",
              "changes", "test --quick", "snap load clean", "snap prune",
              "pause", "resume", "eeprom read 0x100 32", "eeprom arm", "warp on", "activity -a", "ui --tab"]
     for line in lines:
         assert callable(cli.parser().parse_args(line.split()).action)
+
+
+@pytest.mark.parametrize("line", ["most 15 C04", "most 100:0 1", "most 1:1 1000", "most 1:1 1 0"])
+def test_wrong_messages(line):
+    with pytest.raises(SystemExit):
+        cli.parser().parse_args(line.split())
+
+
+def test_a_message_reaches_the_vm(app, http):
+    vm, sent = app.state.fleet.get("a", create=True), []
+    vm.most = lambda *message: sent.append(message)
+    message = {"block": 0x15, "instance": 0x0C, "function": 0xC04, "data": "01"}
+    assert http.post("/api/vms/a/most", json=message).status_code == 200
+    assert http.post("/api/vms/a/most", json=message | {"data": "0"}).status_code == 422
+    assert sent == [(0x15, 0x0C, 0xC04, b"\x01")]
 
 
 @pytest.mark.parametrize("faults", ["", "fail", "fail_next; drop", "fail_addr 0x100 0x1ff",

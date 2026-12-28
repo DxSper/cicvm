@@ -254,6 +254,24 @@ def turn(vm: Client, args) -> None:
     vm.turn(args.steps)
 
 
+def most_source(text: str) -> tuple[int, int]:
+    block, instance = (int(part, 16) for part in text.split(":"))
+    if not (0 <= block <= 0xFF and 0 <= instance <= 0xFF):
+        raise ValueError
+    return block, instance
+
+
+def most_function(text: str) -> int:
+    function = int(text, 16)
+    if not 0 <= function <= 0xFFF:
+        raise ValueError
+    return function
+
+
+def most(vm: Client, args) -> None:
+    vm.most(*args.source, args.function, b"".join(args.data))
+
+
 # ---- USB
 
 def forward(text: str) -> tuple[int, int]:
@@ -454,6 +472,10 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--hold", type=float, default=0.1, metavar="S")
     c = add(commands, "turn", turn, "turn the iDrive knob")
     c.add_argument("steps", type=int, help="positive is clockwise")
+    c = add(commands, "most", most, "send a MOST message to the programs that read channel 4 of the IOC")
+    c.add_argument("source", type=most_source, metavar="BLOCK:INSTANCE", help="sender, in hexadecimal, such as 15:0C")
+    c.add_argument("function", type=most_function, help="in hexadecimal, such as C04")
+    c.add_argument("data", type=bytes.fromhex, nargs="*", help="bytes in hexadecimal")
 
     usb = nested("usb", "USB sticks")
     c = add(usb, "plug", usb_plug, "plug a folder or a disk image, print its mount point")
