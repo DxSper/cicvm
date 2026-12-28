@@ -80,8 +80,26 @@
       <label><input type="checkbox" name="usb0"> Also as /fs/usb0</label>
       <button>Plug in</button>
     </form>
-    <div id="plugged" hidden><p></p><button id="unplug">Unplug</button></div>
+    <div id="plugged" class="plugged" hidden><p></p><button id="unplug">Unplug</button></div>
   </section>
+
+  <details id="network-fold">
+    <summary><h3>Network</h3></summary>
+    <form id="connect">
+      <input name="ports" placeholder="CIC ports to open: 21, 23" aria-label="Ports of the CIC to open, separated by commas" pattern="[\d\s,]*" title="Port numbers, separated by commas" autocomplete="off">
+      <button>Plug in</button>
+    </form>
+    <div id="connected" class="plugged" hidden><p></p><button id="disconnect">Unplug</button></div>
+  </details>
+
+  <details id="phone-fold">
+    <summary><h3>Android phone</h3></summary>
+    <form id="phone">
+      <input name="to" value="127.0.0.1:5277" aria-label="TCP server that plays the phone's application" pattern="([\w.\-]+:)?\d+" title="HOST:PORT of the server that plays its application" required autocomplete="off" spellcheck="false">
+      <button>Plug in</button>
+    </form>
+    <div id="phoned" class="plugged" hidden><p></p><button id="hang-up">Unplug</button></div>
+  </details>
 
   <details id="snapshots-fold">
     <summary><h3>Snapshots</h3></summary>

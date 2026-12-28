@@ -77,7 +77,7 @@ The first `up` boots the CIC, which takes a few minutes. Later ones resume from 
 `cicvm ui` opens it in the browser. It shows the same VMs as the terminal, so you can follow what a script does while it runs.
 
 - The display takes the mouse wheel, Page Up and Page Down to turn, the arrow keys, Enter, Escape, `M` for the menu and `O` for options. The knob on the right does the same.
-- Log, Terminal and Activity open from the bar under the display. Snapshots and Engine unfold on the right.
+- Log, Terminal and Activity open from the bar under the display. Network, Android phone, Snapshots and Engine unfold on the right.
 - CPU is the average over the last minute. 100% is one processor core. An idle CIC still works a good part of the time: pause a VM you do not use, and it resumes at the next command.
 
 ![What an agent did on a VM](docs/images/activity.png)

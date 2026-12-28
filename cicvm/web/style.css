@@ -108,8 +108,8 @@ details > :not(summary) { margin-top: 10px; }
 aside form { display: grid; gap: 8px; }
 aside label { display: flex; align-items: center; gap: 6px; }
 #save, #new-vm { grid-template-columns: 1fr auto; display: grid; gap: 6px; }
-#plugged { display: grid; gap: 8px; }
-#plugged p { overflow-wrap: anywhere; }
+.plugged { display: grid; gap: 8px; }
+.plugged p { overflow-wrap: anywhere; white-space: pre-line; }
 #snapshots { display: grid; gap: 4px; }
 #snapshots li { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 4px; }
 #snapshots span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

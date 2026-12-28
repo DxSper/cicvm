@@ -72,7 +72,7 @@ async function draw(blob) {
 }
 
 function render() {
-  const { state, error, task, usb, paused } = status;
+  const { state, error, task, usb, network, phone, paused } = status;
   const ready = state === "ready";
   document.title = $("#name").textContent = name;
   $("#state").textContent = error || (ready && task ? task : paused ? "Paused" : STATES[state]);
@@ -84,7 +84,7 @@ function render() {
   $("#pause").textContent = paused ? "Resume" : "Pause";
   for (const id of ["#pause", "#reboot", "#shot"]) $(id).hidden = !ready;
   for (const control of document.querySelectorAll("aside button, aside input, #prompt input")) control.disabled = !ready;
-  for (const id of ["#pause", "#reboot", "#unplug", "#plug button", "#save button"]) $(id).disabled = !ready || busy;
+  for (const button of document.querySelectorAll("#pause, #reboot, aside form button, .plugged button")) button.disabled = !ready || busy;
 
   $("canvas").hidden = !ready;
   $("#notice").hidden = ready;
@@ -92,15 +92,23 @@ function render() {
   $("#progress").hidden = state !== "starting";
   $("#progress").value = status.progress ?? 0;
 
-  $("#plug").hidden = Boolean(usb);
-  $("#plugged").hidden = !usb;
-  $("#plugged p").textContent = usb ? `${usb.source} on ${usb.mount}` : "";
+  showPlugged("#plug", "#plugged", usb && `${usb.source} on ${usb.mount}`);
+  showPlugged("#connect", "#connected", network && [network.address,
+    ...Object.entries(network.ports).map(([guest, host]) => `Port ${guest}: 127.0.0.1:${host}`)].join("\n"));
+  showPlugged("#phone", "#phoned", phone && (phone.error || `${phone.to}\n${phone.connected ? "Connected" : "Waiting for the CIC"}`));
   $("#warp").checked = Boolean(status.warp);
 
   const [processor, memory, uptime] = document.querySelectorAll("#usage dd");
   processor.textContent = ready ? `${status.cores.toFixed(2)} cores` : "–";
   memory.textContent = ready ? `${status.memory} MB` : "–";
   uptime.textContent = ready ? new Date(status.uptime * 1000).toISOString().slice(11, 19) : "–";
+}
+
+/** Shows the form of an accessory, or what is plugged in. */
+function showPlugged(form, plugged, text) {
+  $(form).hidden = Boolean(text);
+  $(plugged).hidden = !text;
+  $(`${plugged} p`).textContent = text || "";
 }
 
 function element(tag, text, properties) {
@@ -256,7 +264,7 @@ function renderActivity(events) {
   }));
 }
 
-// ---- power, USB, snapshots, engine
+// ---- power, accessories, snapshots, engine
 
 $("#start").onclick = () => act("POST", "/start", {});
 $("#pause").onclick = () => act("POST", status.paused ? "/resume" : "/pause");
@@ -277,6 +285,18 @@ $("#plug").onsubmit = event => {
   act("POST", "/usb", { path: path.value.trim().replace(/^"|"$/g, ""), usb0: usb0.checked });
 };
 $("#unplug").onclick = () => act("DELETE", "/usb");
+$("#connect").onsubmit = event => {
+  event.preventDefault();
+  const ports = event.target.ports.value.match(/\d+/g) ?? [];
+  act("POST", "/network", { ports: ports.map(port => [0, Number(port)]) });
+};
+$("#disconnect").onclick = () => act("DELETE", "/network");
+$("#phone").onsubmit = event => {
+  event.preventDefault();
+  const [port, host] = event.target.to.value.split(":").reverse();
+  act("POST", "/phone", { host, port: Number(port) });
+};
+$("#hang-up").onclick = () => act("DELETE", "/phone");
 $("#warp").onchange = event => act("PUT", "/warp", { on: event.target.checked });
 $("#save").onsubmit = async event => {
   event.preventDefault();
