@@ -14,14 +14,15 @@ tarball=${QEMU_TARBALL:-$build/qemu-$VERSION.tar.xz}
 
 # The revision named by QEMU's subprojects/slirp.wrap.
 SLIRP=26be815b86e8d49add8c9a8b320239b9594ff03d
-SLIRP_SHA256=abd190c8213f259ab9fc1a411b8dd87c54b7aeba329d3f87f4f4aa82d921bbc9
-slirp=$build/libslirp-$SLIRP.tar.gz
+slirp=$build/libslirp.git
 
 mkdir -p "$build"
 [ -f "$tarball" ] || curl -fL --retry 3 -o "$tarball" "https://download.qemu.org/qemu-$VERSION.tar.xz"
-[ -f "$slirp" ] || curl -fL --retry 3 -o "$slirp" \
-  "https://gitlab.freedesktop.org/slirp/libslirp/-/archive/$SLIRP/libslirp-$SLIRP.tar.gz"
-printf '%s *%s\n' "$SHA256" "$tarball" "$SLIRP_SHA256" "$slirp" | sha256sum -c -
+printf '%s *%s\n' "$SHA256" "$tarball" | sha256sum -c -
+if ! git -C "$slirp" cat-file -e "$SLIRP" 2>/dev/null; then
+  git init -q --bare "$slirp"
+  git -C "$slirp" fetch -q --depth 1 https://gitlab.freedesktop.org/slirp/libslirp.git "$SLIRP"
+fi
 
 # A stamp of our own files decides whether the source tree is still current.
 stamp=$(cd "$here" && find overlay patches -type f | sort | xargs sha256sum | sha256sum | cut -d' ' -f1)
@@ -29,7 +30,7 @@ if [ "$(cat "$source/.cicvm" 2>/dev/null)" != "$stamp" ]; then
   rm -rf "$source"
   tar -C "$build" --exclude='*/roms/*' --exclude='*/tests/lcitool/*' -xf "$tarball"
   mkdir "$source/subprojects/slirp"
-  tar -C "$source/subprojects/slirp" --strip-components=1 -xf "$slirp"
+  git -C "$slirp" -c core.autocrlf=false archive "$SLIRP" | tar -C "$source/subprojects/slirp" -xf -
   cp -r "$here/overlay/." "$source/"
   for patch in "$here"/patches/*.patch; do
     patch -d "$source" -p1 --no-backup-if-mismatch < "$patch"
