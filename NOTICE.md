@@ -8,6 +8,7 @@ It builds on:
 - [IDEmu](https://github.com/herrbimmer/IDEmu), whose SH7785 and CIC board models for QEMU are GPL-2.0-or-later. The descriptions of the iDrive telegrams and of the GPS greeting also come from its research. Required Notice: Copyright 2026 IDEmu contributors.
 - [libslirp](https://gitlab.freedesktop.org/slirp/libslirp), BSD-3-Clause, for the network. `engine/build.sh` downloads the revision QEMU names.
 - [bmw-cic-emulator](https://github.com/isaacrivas10/bmw-cic-emulator), GPL-2.0-or-later patches: the ideas of per-ASID translation tables and of sleeping in the idle loop. The address translation of `ocbp` and `ocbwb` (`engine/patches/0008`) follows its patch 0009.
+- [bmw-cic-mmi](https://github.com/wdijahah/bmw-cic-mmi): the engine follows the memory layout that its CarPlay plugin and DSP firmware agree on. None of its code is included.
 
 The Windows engine ships with libslirp, and GLib, GNU libiconv, gettext's libintl, PCRE2, winpthreads and zlib, unmodified, from the [MSYS2](https://packages.msys2.org) packages.
 

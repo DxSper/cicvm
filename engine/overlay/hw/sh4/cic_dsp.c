@@ -351,6 +351,7 @@ static void picture_receive(void *opaque, const uint8_t *data, int length)
         if (d->received >= PICTURE_HEAD && d->received == PICTURE_HEAD + d->size) {
             if (d->incoming && picture.playing) {
                 picture_set(d->incoming, ldl_be_p(d->head), ldl_be_p(d->head + 4));
+                cic_mailbox_picture();
             } else {
                 g_free(d->incoming);
             }
@@ -387,6 +388,7 @@ static void dsp_command(CicDsp *d, const uint32_t *m)
         d->s.need = d->s.have = 0;
         d->s.is_video = d->s.is_avc = false;
         picture_play(true);
+        cic_mailbox_start();
         video_out(d, NULL, 0, 0);
         player_event(d, EVENT_STARTED, 0);
     } else if (what == STOP) {
@@ -426,8 +428,9 @@ static void video_in(CicDsp *d, const uint8_t *data, uint32_t length)
         if (d->s.part == NAL) {
             video_out(d, data, some, (d->s.have ? 0 : VIDEO_FIRST) |
                                      (d->s.have + some == d->s.need ? VIDEO_LAST : 0));
-        } else {
-            memcpy(d->s.head + d->s.have, data, some);
+        }
+        if (d->s.have < sizeof(d->s.head)) {            /* all of it, but for the NAL units */
+            memcpy(d->s.head + d->s.have, data, MIN(some, sizeof(d->s.head) - d->s.have));
         }
         d->s.have += some;
         data += some;
@@ -463,6 +466,7 @@ static void video_in(CicDsp *d, const uint8_t *data, uint32_t length)
             break;
         }
         case NAL:
+            cic_mailbox_unit(d->s.head, d->s.need);
             video_next(d, NAL_LENGTH, d->s.length_size);
             break;
         }
@@ -559,6 +563,7 @@ static void dsp_reset(DeviceState *dev)
 
     memset(&d->s, 0, sizeof(d->s));
     picture_play(false);
+    cic_mailbox_reset();
     dsp_irq(d);
 }
 
@@ -584,6 +589,9 @@ static void window_write(void *opaque, hwaddr a, uint64_t v, unsigned size)
     CicDsp *d = opaque;
     uint32_t *word = dsp_memory(d, a);
 
+    if (d->s.phase == LOADER) {
+        cic_mailbox_firmware(v);
+    }
     if (!word) {
         return;
     }
@@ -685,6 +693,7 @@ static void dsp_realize(PCIDevice *pci, Error **errp)
     pci_register_bar(pci, 0, PCI_BASE_ADDRESS_MEM_PREFETCH, &d->window);
     pci_register_bar(pci, 1, PCI_BASE_ADDRESS_SPACE_MEMORY, &d->regs);
     pci->config[PCI_INTERRUPT_PIN] = 1;
+    cic_mailbox_init(pci);
     cic_snap_register(dsp_snap, d);
 }
 

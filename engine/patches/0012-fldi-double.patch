@@ -1,0 +1,19 @@
+--- a/target/sh4/translate.c
++++ b/target/sh4/translate.c
+@@ -1723,14 +1723,12 @@
+         CHECK_FPSCR_PR_0
+         gen_helper_fsrra_FT(FREG(B11_8), tcg_env, FREG(B11_8));
+         return;
+-    case 0xf08d: /* fldi0 FRn - FPSCR: R[PR] */
++    case 0xf08d: /* fldi0 FRn - FPSCR: PR = 1 is undefined, not a trap */
+         CHECK_FPU_ENABLED
+-        CHECK_FPSCR_PR_0
+         tcg_gen_movi_i32(FREG(B11_8), 0);
+         return;
+-    case 0xf09d: /* fldi1 FRn - FPSCR: R[PR] */
++    case 0xf09d: /* fldi1 FRn - FPSCR: PR = 1 is undefined, not a trap */
+         CHECK_FPU_ENABLED
+-        CHECK_FPSCR_PR_0
+         tcg_gen_movi_i32(FREG(B11_8), 0x3f800000);
+         return;
+     case 0xf0ad: /* fcnvsd FPUL,DRn */

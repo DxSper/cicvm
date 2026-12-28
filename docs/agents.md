@@ -171,6 +171,14 @@ To show it from a program of yours:
 
 3. Call `lmgrShowDisplayables({28}, 1, 0)` of the layer manager's client library, after `lmgrComponentConnect()`. Show 256 to get the menu back.
 
+### CarPlay
+
+[bmw-cic-mmi](https://github.com/wdijahah/bmw-cic-mmi) brings CarPlay to the CIC with a DSP firmware of its own, which writes the pictures to the video memory instead of the capture unit. The engine recognizes that firmware when `dspload` loads it, and does the same: the pictures reach the display at their full 1280x480.
+
+- Copy the plugin's `CPL` folder to `/mnt/hbdebug/cpl`, then run `dspload patch FILE` and `dspload on FILE` as its installer does. A `cicvm reboot` brings the original firmware back.
+- This was tested with the plugin's own video code and a recorded stream. No iPhone session has been tried.
+- The clock block that the firmware also writes is not emulated.
+
 ## EEPROM faults
 
 `cicvm eeprom arm` makes the guest's next writes fail, to test code that must survive it:

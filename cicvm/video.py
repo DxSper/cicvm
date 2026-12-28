@@ -7,6 +7,7 @@ import queue
 import socket
 import struct
 import threading
+import time
 from collections.abc import Callable, Iterator
 
 import av
@@ -17,6 +18,7 @@ FIRST, LAST = 1 << 31, 1 << 30          # of the pieces of a NAL unit, in the le
 START_CODE = b"\0\0\0\1"
 PICTURE, KEY_PICTURE, SEQUENCE, PARAMETERS = 1, 5, 7, 8     # NAL unit types
 KEPT_BYTES = 64 << 20
+LATE_PICTURE = 0.1                      # seconds between two pictures shown when the decoder is behind
 VIEWER_UNITS = 5000                     # a viewer further behind is dropped
 
 
@@ -69,7 +71,8 @@ class Decoder(threading.Thread):
         self.start()
 
     def put(self, unit: bytes) -> None:
-        self._queue.put(unit)
+        if unit[len(START_CODE)] & 31 in (PICTURE, KEY_PICTURE, SEQUENCE, PARAMETERS):
+            self._queue.put(unit)
 
     def restart(self) -> None:
         self._queue.put(b"")
@@ -79,7 +82,7 @@ class Decoder(threading.Thread):
         self._queue.put(None)
 
     def run(self) -> None:
-        parameters, context = b"", None
+        parameters, context, shown = b"", None, 0.0
         while (unit := self._queue.get()) is not None and not self._closed:
             kind = unit[len(START_CODE)] & 31 if unit else 0
             if not unit:
@@ -95,7 +98,9 @@ class Decoder(threading.Thread):
                 except av.FFmpegError:
                     context = None
                     continue
-                if frames and self._queue.empty():      # else a newer picture is on its way
+                now = time.monotonic()
+                if frames and (self._queue.empty() or now - shown >= LATE_PICTURE):
+                    shown = now
                     self._show(self._picture(frames[-1]))
 
     @staticmethod

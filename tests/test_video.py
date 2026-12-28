@@ -1,3 +1,4 @@
+import queue
 import socket
 import struct
 import time
@@ -7,7 +8,8 @@ import av
 import pytest
 from PIL import Image
 
-from cicvm.video import FIRST, LAST, START_CODE, Video
+from cicvm import video as video_module
+from cicvm.video import FIRST, LAST, START_CODE, Decoder, Video
 
 SPS, PPS, KEY, PICTURE = b"\x67\x42\xc0\x1e", b"\x68\xce", b"\x65\x88key", b"\x41\x9apicture"
 
@@ -136,3 +138,26 @@ def test_a_broken_picture_does_not_stop_the_next_ones(played):
     for unit in [*units[:2], b"\x65\x88" + b"\xff" * 40, *units]:
         engine.sendall(packet(unit))
     assert struct.unpack(">II", receive(engine, 8)) == (64, 48)
+
+
+def test_a_decoder_that_is_behind_still_shows_pictures(monkeypatch):
+    monkeypatch.setattr(video_module, "LATE_PICTURE", 0)
+    shown = queue.Queue()
+    decoder = Decoder(shown.put)
+    for unit in h264(30):
+        decoder.put(START_CODE + unit)
+    pictures = [shown.get(timeout=5) for _ in range(30)]
+    decoder.close()
+    assert all(struct.unpack(">II", picture[:8]) == (64, 48) for picture in pictures)
+
+
+def test_units_that_are_not_pictures_do_not_stop_the_decoder():
+    shown = queue.Queue()
+    decoder = Decoder(shown.put)
+    filler, message = b"\x0c" + b"\xff" * 40 + b"\x80", b"\x06\x05\x01\x00\x80"
+    for unit in h264(3):
+        for piece in (message, unit, filler):
+            decoder.put(START_CODE + piece)
+        if unit[0] & 31 in (1, 5):
+            assert struct.unpack(">II", shown.get(timeout=5)[:8]) == (64, 48)
+    decoder.close()

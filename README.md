@@ -17,7 +17,7 @@ The CIC is the computer behind the iDrive screen of BMWs built around 2008 to 20
 - Files and folders copied to and from the running CIC
 - Display, iDrive controller and system log, live
 - EEPROM write faults, to test code that must survive a power cut
-- The CIC's video decoder: H.264 sent by a program shows on the display, and can be recorded
+- The CIC's video decoder: H.264 sent by a program shows on the display, and can be recorded. The [bmw-cic-mmi](docs/agents.md#carplay) DSP firmware for CarPlay works too
 - Several VMs at once, with a record of what each person or agent did
 
 ## Install
@@ -25,7 +25,7 @@ The CIC is the computer behind the iDrive screen of BMWs built around 2008 to 20
 You need Windows 10 or later, a 64-bit processor with AVX2, Python 3.11 and two images, `ifs.bin` and `flash.img`. Build the images with [IDEmu](https://github.com/herrbimmer/IDEmu) from software you are entitled to use: it writes them to its `cic` folder. None is distributed here.
 
 ```sh
-pip install https://github.com/DxSper/cicvm/releases/download/v1.8.0/cicvm-1.8.0-py3-none-any.whl
+pip install https://github.com/DxSper/cicvm/releases/download/v1.9.0/cicvm-1.9.0-py3-none-any.whl
 cicvm setup path/to/IDEmu/cic
 ```
 

@@ -15,6 +15,7 @@ The engine is QEMU 11.1.2 for SH-4 with a CIC board. `engine/overlay` holds new 
 | `0009-usb-devices` | build of the USB Ethernet adapter and of the Android phone |
 | `0010-windows-socket-close` | on Windows, closing a connection really closes it |
 | `0011-fpu-disabled` | `fschg`, `frchg` and `fpchg` respect a disabled FPU, or they change the registers of another thread |
+| `0012-fldi-double` | `fldi0` and `fldi1` run in double precision too, as `cosf(0)` of the CIC's `libm` needs: `io-display` died when a program set the hue of a layer |
 
 ## What makes it fast
 
@@ -45,6 +46,8 @@ The disk is an ATA drive behind the FPGA, in `cic_ata.c`. Its contents are memor
 `cic_dsp.c` stands in for the DM642, a signal processor on the PCI bus. The CIC's driver loads the real firmware into it, but nothing executes that firmware: the device answers the loader and the message queues as it would, and takes the H.264 out of the stream channel. cicvm decodes it with PyAV and sends the pictures back. The driver copies with the DMA controller of the SH7785, which is in the same file. `cicvm video` reads the result ([how to use it](agents.md#video-decoder)).
 
 The CIC shows these pictures through the capture unit of its graphics chip and layer L1. `dev-videoctrl` sets both up, but gives up when it does not find the ADV7180 that digitizes the analogue inputs: `cic_i2c.c` has one, without any signal. Layer L1 can also show YCbCr pictures that a program writes to the video memory.
+
+The DSP firmware of bmw-cic-mmi writes its pictures there itself. `cic_mailbox.c` does it in its place, when the loaded firmware contains the identifier of that interface: a unit in the stream names a page of the CIC's memory, where the CIC gives three buffers and the DSP says which picture is done.
 
 ## Known limits
 

@@ -1104,6 +1104,7 @@ static void carmine_vsync_tick(void *o)
 {
     CicPciMem *s = o;
     s->regs[0x400000 >> 2] |= 0x4;                   /* main display vsync (~60 Hz) */
+    s->regs[0x100104 >> 2] &= ~2u;                   /* DCM2: "apply the registers at the next vsync" is done */
     carmine_irq_update(s);
     timer_mod(carmine_vsync_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / 60);
 }
@@ -1152,12 +1153,15 @@ static void carmine_snap(CicSnapIO *io, void *opaque)
 
 static void carmine_realize(PCIDevice *d, Error **errp)
 {
+    /* layer 1's YCbCr matrix out of reset, BT.601 limited range: what carmine_draw_video applies */
+    static const uint32_t matrix[6] = { 0x0000012b, 0x01f00198, 0x079c012b, 0x01f0072f, 0x0204012b, 0x01f00000 };
     CicPciMem *s = CIC_PCIMEM(d);
     cic_snap_register(carmine_snap, s);
     cic_i2c_init();
     carmine_vsync_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, carmine_vsync_tick, s);
     timer_mod(carmine_vsync_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / 60);
     s->regs = g_malloc0(0x1000000);
+    memcpy(&s->regs[0x1001e0 / 4], matrix, sizeof(matrix));
     /* devg-carmine uses BAR2 = video memory and BAR3 = registers (6 MB mapped) */
     if (getenv("CIC_VRAM_TRACE")) {
         s->vram = g_malloc0(0x8000000);

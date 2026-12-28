@@ -17,6 +17,13 @@ uint32_t cic_ata_read(unsigned reg);
 void cic_ata_write(unsigned reg, uint32_t v);
 /* The picture that leaves the DSP: UYVY without padding, NULL when it plays nothing. The number changes with it. */
 const uint8_t *cic_dsp_picture(unsigned *width, unsigned *height, uint32_t *number);
+/* firmware that writes its pictures to the video memory */
+void cic_mailbox_init(PCIDevice *device);
+void cic_mailbox_reset(void);
+void cic_mailbox_firmware(uint32_t word);       /* the words loaded, in order */
+void cic_mailbox_start(void);
+void cic_mailbox_unit(const uint8_t *unit, uint32_t size);
+void cic_mailbox_picture(void);
 /* I2C master of the Carmine */
 #define CIC_I2C_BASE 0x500000
 #define CIC_I2C_SIZE 0x14
