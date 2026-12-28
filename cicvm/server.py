@@ -45,11 +45,22 @@ class Command(BaseModel):
     timeout: float = Field(60, gt=0, le=MAX_WAIT)
 
 
+PartOf = Annotated[str, Field(max_length=200, description="longer command, which the activity shows once instead")]
+
+
 class Input(BaseModel):
     turn: int = Field(0, ge=-200, le=200)
     volume: int = Field(0, ge=-64, le=64)
     key: Literal[tuple(KEYS)] | None = None
     hold: float = Field(0.1, gt=0, le=10)
+    part_of: PartOf = ""
+
+
+class Trip(BaseModel):
+    speed: float | None = Field(None, ge=0, allow_inf_nan=False, le=400, description="km/h")
+    range: float | None = Field(None, ge=0, allow_inf_nan=False, le=4000, description="km")
+    consumption: float | None = Field(None, ge=0, allow_inf_nan=False, le=99, description="average, l/100 km")
+    average_speed: float | None = Field(None, ge=0, allow_inf_nan=False, le=400, description="km/h")
 
 
 class Message(BaseModel):
@@ -57,6 +68,7 @@ class Message(BaseModel):
     instance: int = Field(ge=0, le=0xFF)
     function: int = Field(ge=0, le=0xFFF)
     data: str = Field("", pattern=r"^([0-9A-Fa-f]{2})*$", max_length=2 * MAX_DATA, description="hexadecimal")
+    part_of: PartOf = ""
 
 
 class Stick(BaseModel):
@@ -143,9 +155,9 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
     for kind in ERROR_STATUS:
         app.add_exception_handler(kind, failure)
 
-    def do(name: str, agent: str, command: str):
+    def do(name: str, agent: str, command: str, part_of: str = ""):
         target = "" if name == "default" else f"-n {name} "
-        return fleet.record(name, agent, f"cicvm {target}{command}")
+        return fleet.record(name, agent, f"cicvm {target}{part_of or command}", bool(part_of))
 
     # ---- service
 
@@ -280,7 +292,7 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
         """Turn the iDrive knob, then the volume knob, then press a key."""
         vm = fleet.get(name)
         if body.turn:
-            with do(name, agent, f"turn {body.turn:+}"):
+            with do(name, agent, f"turn {body.turn:+}", body.part_of):
                 vm.turn(body.turn)
         if body.volume:
             with do(name, agent, f"volume {body.volume:+}"):
@@ -290,10 +302,18 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
                 vm.press(body.key, body.hold)
         return {}
 
+    @app.post("/api/vms/{name}/car", tags=["guest"])
+    def drive(name: str, body: Trip, agent: Agent = "") -> dict:
+        """Change what the car tells about its trip. Returns all of it."""
+        values = body.model_dump(exclude_none=True)
+        with do(name, agent, " ".join(["car", *(f"{key}={value:g}" for key, value in values.items())])):
+            return fleet.get(name).drive(**values)
+
     @app.post("/api/vms/{name}/most", tags=["guest"])
     def most(name: str, body: Message, agent: Agent = "") -> dict:
         """Send a MOST status message to the CIC, as a device of the car."""
-        with do(name, agent, f"most {body.block:02X}:{body.instance:02X} {body.function:03X} {body.data}".rstrip()):
+        with do(name, agent, f"most {body.block:02X}:{body.instance:02X} {body.function:03X} {body.data}".rstrip(),
+                body.part_of):
             fleet.get(name).most(body.block, body.instance, body.function, bytes.fromhex(body.data))
         return {}
 

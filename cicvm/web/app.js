@@ -356,6 +356,13 @@ $("#plug").onsubmit = event => {
   act("POST", "/usb", { path: path.value.trim().replace(/^"|"$/g, ""), usb0: usb0.checked });
 };
 $("#unplug").onclick = () => act("DELETE", "/usb");
+async function drive(values = {}) {
+  const trip = await act("POST", "/car", values);
+  for (const name in trip) $("#car").elements[name].value = trip[name];
+}
+$("#car").onsubmit = event => event.preventDefault();
+$("#car").onchange = ({ target }) => target.reportValidity() && drive({ [target.name]: target.valueAsNumber });
+$("#car-fold").addEventListener("toggle", event => event.target.open && drive());
 $("#connect").onsubmit = event => {
   event.preventDefault();
   const ports = event.target.ports.value.match(/\d+/g) ?? [];

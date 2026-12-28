@@ -86,6 +86,16 @@
     <div id="plugged" class="plugged" hidden><p></p><button id="unplug">Unplug</button></div>
   </section>
 
+  <details id="car-fold">
+    <summary><h3>Car</h3></summary>
+    <form id="car">
+      <label>Speed <input name="speed" type="number" min="0" max="400" step="any" required> km/h</label>
+      <label>Range <input name="range" type="number" min="0" max="4000" step="1" required> km</label>
+      <label>Consumption <input name="consumption" type="number" min="0" max="99" step="any" required> l/100 km</label>
+      <label>Average speed <input name="average_speed" type="number" min="0" max="400" step="any" required> km/h</label>
+    </form>
+  </details>
+
   <details id="network-fold">
     <summary><h3>Network</h3></summary>
     <form id="connect">

@@ -109,6 +109,7 @@ details[open] > summary::after { rotate: 45deg; }
 details > :not(summary) { margin-top: 10px; }
 aside form { display: grid; gap: 8px; }
 aside label { display: flex; align-items: center; gap: 6px; }
+#car label { display: grid; grid-template-columns: 1fr 72px 60px; }
 #save, #new-vm { grid-template-columns: 1fr auto; display: grid; gap: 6px; }
 .plugged { display: grid; gap: 8px; }
 .plugged p { overflow-wrap: anywhere; white-space: pre-line; }

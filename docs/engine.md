@@ -65,7 +65,7 @@ The CIC takes the ignition as off when it has not heard about it for 5 seconds, 
 
 ## Known limits
 
-- The car answers for the ignition, the speed (zero) and its controls. The CIC keeps asking for the rest: outside temperature, fuel, date and time.
+- The car answers for the ignition, the clock, the on-board computer and its controls. The CIC keeps asking for the rest, such as the parking sensors and the gearbox.
 - There is no amplifier and no telephone.
 - The capture unit always takes the whole picture: the input viewport of `dev-videoctrl` is ignored.
 - The analogue video inputs have no signal, so there is no TV or camera picture.

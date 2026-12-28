@@ -11,7 +11,7 @@ import time
 
 import psutil
 
-from .engine import connect
+from .loopback import connect
 
 BUSY = 0.9                      # host load above which VMs, of low priority, wait
 INTERRUPT_TIME = 3              # s, for a command to end after Ctrl+C

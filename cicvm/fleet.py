@@ -51,8 +51,12 @@ class Fleet:
             vm.stop()
 
     @contextlib.contextmanager
-    def record(self, vm: str, agent: str, command: str):
-        """Log an operation as the CLI command that does the same thing."""
+    def record(self, vm: str, agent: str, command: str, part: bool = False):
+        """Log an operation as the CLI command that does the same thing. The parts of one command make one entry."""
+        last = next((e for e in reversed(self._activity) if e["vm"] == vm), None)
+        if part and last and (last["agent"], last["command"]) == (agent, command):
+            yield last
+            return
         event = {"id": next(self._ids), "time": time.time(), "vm": vm, "agent": agent,
                  "command": command, "state": "running", "ms": None, "detail": ""}
         self._activity.append(event)

@@ -16,7 +16,8 @@ The CIC is the computer behind the iDrive screen of BMWs built around 2008 to 20
 - USB sticks made from a folder, and files read back from them
 - Files and folders copied to and from the running CIC
 - Display, iDrive controller and system log, live
-- The car's MOST network: the CIC sees the ignition, the volume knob and the steering wheel, and its vehicle and settings menus open
+- The car's MOST network: ignition, volume knob, steering wheel, clock and on-board computer, with the speed, range and consumption you choose
+- The messages of a real car, live or recorded, played to the CIC of the VM
 - EEPROM write faults, to test code that must survive a power cut
 - The CIC's video decoder: H.264 sent by a program shows on the display, and can be recorded. The [bmw-cic-mmi](docs/agents.md#carplay) DSP firmware for CarPlay works too
 - Several VMs at once, with a record of what each person or agent did
@@ -26,7 +27,7 @@ The CIC is the computer behind the iDrive screen of BMWs built around 2008 to 20
 You need Windows 10 or later, a 64-bit processor with AVX2, Python 3.11 and two images, `ifs.bin` and `flash.img`. Build the images with [IDEmu](https://github.com/herrbimmer/IDEmu) from software you are entitled to use: it writes them to its `cic` folder. None is distributed here.
 
 ```sh
-pip install https://github.com/DxSper/cicvm/releases/download/v1.11.0/cicvm-1.11.0-py3-none-any.whl
+pip install https://github.com/DxSper/cicvm/releases/download/v1.12.0/cicvm-1.12.0-py3-none-any.whl
 cicvm setup path/to/IDEmu/cic
 ```
 
@@ -65,7 +66,9 @@ The first `up` boots the CIC, which takes a few minutes. Later ones resume from 
 | `changes` | what an installer changed in the flash, hard disk and EEPROM |
 | `log` `wait` | system log: read, follow, wait for a line |
 | `shot` `key` `turn` `volume` | display and controls |
-| `most` | message of another control of the car |
+| `car` | speed, range, consumption |
+| `record` `replay` `mirror` | messages of a real car: record, play, or follow live |
+| `most` | any other message of the car |
 | `video` | record what the CIC sends to its video decoder |
 | `usb` | plug, unplug, list and get files |
 | `net` | network adapter: plug, open ports, unplug |

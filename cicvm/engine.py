@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import os
-import socket
 import subprocess
 import sys
 import threading
@@ -17,9 +16,9 @@ from pathlib import Path
 import psutil
 
 from . import disk, image
+from .loopback import LOOPBACK, connect, free_ports
 from .paths import Paths
 
-LOOPBACK = "127.0.0.1"
 IFS_ADDRESS = 0x08010000
 ENTRY_POINT = 0x880138E0
 DISK_ADDRESS = 0x60000000       # the disk is memory that the CIC does not know of
@@ -33,28 +32,6 @@ STEADY_CLOCK = "shift=2,sleep=off"
 
 class EngineError(RuntimeError):
     pass
-
-
-def free_ports(count: int) -> list[int]:
-    sockets = [socket.create_server((LOOPBACK, 0)) for _ in range(count)]
-    ports = [s.getsockname()[1] for s in sockets]
-    for s in sockets:
-        s.close()
-    return ports
-
-
-def connect(port: int, timeout: float = 15) -> socket.socket:
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            s = socket.create_connection((LOOPBACK, port), 5)
-        except OSError:
-            if time.monotonic() > deadline:
-                raise
-            time.sleep(0.1)
-        else:
-            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            return s
 
 
 class Monitor:

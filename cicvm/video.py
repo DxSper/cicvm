@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 
 import av
 
-from .engine import connect
+from .loopback import connect
 
 FIRST, LAST = 1 << 31, 1 << 30          # of the pieces of a NAL unit, in the length before each piece
 START_CODE = b"\0\0\0\1"

@@ -6,12 +6,15 @@ it has, and its programs subscribe to them. Messages travel on `/dev/ipc/ioc/ch4
 
 from __future__ import annotations
 
+import contextlib
 import socket
 import struct
 import threading
 import time
+from datetime import datetime, timedelta
+from typing import NamedTuple
 
-from .engine import LOOPBACK, free_ports
+from .loopback import LOOPBACK, free_ports
 
 STATE, MESSAGES = 3, 4                  # channels of the auxiliary processor
 CIC, NODE = 0x0100, 0x0101              # addresses on the network
@@ -19,9 +22,12 @@ SET, GET, STATUS = 0x00, 0x01, 0x0C
 NET_BLOCK, FBLOCK_IDS, NOTIFICATION = 0x01, 0x000, 0x001
 
 VEHICLE, PANEL, WHEEL, KNOB = (0x05, 0x00), (0x15, 0x0C), (0x15, 0x02), (0xE5, 0x01)
+CLUSTER = (0xE0, 0x00)
+DEVICES = VEHICLE, PANEL, WHEEL, KNOB, CLUSTER
 ROTATION, BUTTON, CONFIGURATION = 0xC10, 0xC20, 0xC30
 VOLUME, POWER, WHEEL_VOLUME = 0xC01, 0xC04, 0x401
 IGNITION, SPEED = 0x220, 0x221
+RANGE, AVERAGES, CLOCK, SOUND = 0x504, 0x509, 0x515, 0x722      # of the instrument cluster
 
 JOIN = [
     "030000000000010300",               # version 1.3.0 of this protocol, as the CIC sends it
@@ -48,9 +54,40 @@ KEYS = {
 }
 
 PRESENT = {
-    (VEHICLE, IGNITION): IGNITION_ON, (VEHICLE, SPEED): bytes(2),
-    (PANEL, VOLUME): bytes(2), (PANEL, POWER): bytes(1), (WHEEL, WHEEL_VOLUME): bytes(4),
+    (*VEHICLE, IGNITION): IGNITION_ON, (*CLUSTER, SOUND): bytes(1),
+    (*PANEL, VOLUME): bytes(2), (*PANEL, POWER): bytes(1), (*WHEEL, WHEEL_VOLUME): bytes(4),
 }
+CLOCK_LAYOUT = ">HBBBBBBBH"
+LASTING = VEHICLE, CLUSTER              # their messages tell a state, those of the controls an event
+
+
+class Trip(NamedTuple):
+    """What the car does: km/h, km and l/100 km."""
+    speed: float = 0
+    range: float = 500
+    consumption: float = 7.5
+    average_speed: float = 50
+
+    def messages(self, *changed: str) -> dict[tuple[int, int, int], bytes]:
+        """The messages that hold these values, or all of them."""
+        speed, average, consumption = (round(10 * v) for v in (self.speed, self.average_speed, self.consumption))
+        holders = (
+            ({"speed"}, (*VEHICLE, SPEED), struct.pack(">H", speed)),
+            ({"range"}, (*CLUSTER, RANGE), struct.pack(">HHHB", 0, round(self.range), 0, 1)),
+            ({"consumption", "average_speed"}, (*CLUSTER, AVERAGES),
+             struct.pack(">HHHHHBB", 0, average, average, consumption, consumption, 1, 1)),
+        )
+        return {key: data for values, key, data in holders if not changed or values & set(changed)}
+
+
+def clock(now: datetime) -> bytes:
+    no_weekday = 15
+    return struct.pack(CLOCK_LAYOUT, 0, 5, now.hour, now.minute, now.second, now.day, no_weekday, now.month, now.year)
+
+
+def clock_time(data: bytes) -> datetime:
+    _, _, hour, minute, second, day, _, month, year = struct.unpack(CLOCK_LAYOUT, data)
+    return datetime(year, month, day, hour, minute, second)
 
 
 def messages(frame: bytes):
@@ -71,21 +108,29 @@ class Car:
         self.in_port = free_ports(1)[0]
         self._position, self._count, self._sent, self._joined = 0x1000, 0, 0, False
         self.quiet = False              # while the CIC is paused
-        self._last_ignition = 0.0
+        self._trip = Trip()
+        self._present = PRESENT | self._trip.messages()
+        self._last_ignition, self._minute = 0.0, None
+        self._ahead = 0.0               # of the clock of this computer, in seconds
         self._lock = threading.RLock()
         self._configured = threading.Event()
         self._closed = False
         threading.Thread(target=self._listen, daemon=True, name="car").start()
 
     @property
-    def state(self) -> tuple[int, int, int, bool]:
+    def state(self) -> list:
         """The car's half of a snapshot."""
-        return self._position, self._count, self._sent, self._joined
+        with self._lock:
+            present = [[*key, data.hex()] for key, data in self._present.items()]
+            return [self._position, self._count, self._sent, self._joined, self._trip, self._ahead, present]
 
     @state.setter
-    def state(self, value: tuple[int, int, int, bool]) -> None:
+    def state(self, value: list) -> None:
         with self._lock:
-            self._position, self._count, self._sent, self._joined = value
+            self._position, self._count, self._sent, self._joined, trip, self._ahead, present = value
+            self._trip = Trip(*trip)
+            self._present = {tuple(key): bytes.fromhex(data) for *key, data in present}
+            self._minute = None
 
     def wait_for_hmi(self, timeout: float) -> bool:
         """True once the HMI has found the iDrive knob on the network and configured it."""
@@ -121,8 +166,30 @@ class Car:
                 self.message(*PANEL, VOLUME, bytes(2))
                 left -= n
 
+    def drive(self, **values: float) -> Trip:
+        """Change some values of the trip. Returns all of them."""
+        with self._lock:
+            trip = self._trip._replace(**values)
+            for key, data in (trip.messages(*values) if values else {}).items():
+                self.message(*key, data)
+            self._trip = trip
+            return trip
+
     def message(self, block: int, instance: int, function: int, data: bytes) -> None:
-        """Send a status message."""
+        """Send a status message. Those of the vehicle and of the cluster last: later subscribers get them too."""
+        with self._lock:
+            self._send_message(block, instance, function, data)
+            if ((block, instance), function) == (CLUSTER, CLOCK):
+                with contextlib.suppress(struct.error, ValueError):     # another time, which then goes on
+                    self._ahead = (clock_time(data) - datetime.now()).total_seconds()
+            elif (block, instance) in LASTING:
+                self._present[block, instance, function] = data
+
+    def close(self) -> None:
+        self._closed = True
+        self._socket.close()
+
+    def _send_message(self, block: int, instance: int, function: int, data: bytes) -> None:
         if len(data) > MAX_DATA:
             raise ValueError(f"a message holds at most {MAX_DATA} bytes")
         with self._lock:
@@ -131,9 +198,8 @@ class Car:
             self._sent = (self._sent + 1) & 0xFF
             self._send(MESSAGES, head + data + b"\xfa\xde")
 
-    def close(self) -> None:
-        self._closed = True
-        self._socket.close()
+    def _now(self) -> datetime:
+        return datetime.now() + timedelta(seconds=self._ahead)
 
     def _next(self) -> int:
         self._count = (self._count + 1) % 255  # The HMI drops a repeated count.
@@ -148,7 +214,7 @@ class Car:
     def _listen(self) -> None:
         while not self._closed:
             try:
-                self._repeat_ignition()
+                self._repeat()
                 line = self._socket.recv(4096).decode()
                 if line[:2] == "c ":
                     self._receive(int(line[2]), bytes.fromhex(line[4:]))
@@ -164,10 +230,15 @@ class Car:
             for block, function, operation, data in messages(frame):
                 self._answer(block, function, operation, data)
 
-    def _repeat_ignition(self) -> None:
-        if self._joined and not self.quiet and time.monotonic() - self._last_ignition > IGNITION_PERIOD:
+    def _repeat(self) -> None:
+        if not self._joined or self.quiet:
+            return
+        if time.monotonic() - self._last_ignition > IGNITION_PERIOD:
             self._send_current(VEHICLE, IGNITION)
             self._last_ignition = time.monotonic()
+        if self._now().minute != self._minute:
+            self._minute = self._now().minute
+            self._send_current(CLUSTER, CLOCK)
 
     def _join(self) -> None:
         with self._lock:
@@ -178,18 +249,22 @@ class Car:
     def _answer(self, block: tuple[int, int], function: int, operation: int, data: bytes) -> None:
         with self._lock:
             if block[0] == NET_BLOCK and (function, operation) == (FBLOCK_IDS, GET):
-                self.message(*block, FBLOCK_IDS, bytes(VEHICLE + PANEL + WHEEL + KNOB))
+                self._send_message(*block, FBLOCK_IDS, bytes(sum(DEVICES, ())))
             elif function == NOTIFICATION and operation == SET:
                 for i in range(3, len(data) - 1, 2):
                     self._send_current(block, data[i] << 8 | data[i + 1])
             elif (block, function, operation) == (KNOB, CONFIGURATION, SET) and len(data) >= 3:
-                self.message(*KNOB, CONFIGURATION, bytes([1, HMI, data[2], 0]))
+                self._send_message(*KNOB, CONFIGURATION, bytes([1, HMI, data[2], 0]))
                 self._send_position()
                 self._configured.set()
+            elif operation == GET:
+                self._send_current(block, function)
 
     def _send_current(self, block: tuple[int, int], function: int) -> None:
         """A new subscriber first gets the present state."""
         if (block, function) == (KNOB, ROTATION):
             self._send_position()
-        elif present := PRESENT.get((block, function)):
-            self.message(*block, function, present)
+        elif (block, function) == (CLUSTER, CLOCK):
+            self._send_message(*block, function, clock(self._now()))
+        elif present := self._present.get((*block, function)):
+            self._send_message(*block, function, present)

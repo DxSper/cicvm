@@ -105,7 +105,10 @@ def test_stream_sends_status(http):
 
 def test_every_command_parses():
     lines = ["up --cold", "-n two down", "sh ls -l /", "log -f -g Error -l 5", "wait READY --from 0 -t 5",
-             "key menu push", "turn -3", "most 15:0C C04 01", "most 5:0 221", "usb plug . --usb0", "usb get a.txt -o b",
+             "key menu push", "turn -3", "most 15:0C C04 01", "most 5:0 221",
+             "car", "car --speed 50 --average-speed 40.5", "replay drive.log",
+             "mirror 10.0.0.2 --port 80", "record 10.0.0.2 a.log --all",
+             "usb plug . --usb0", "usb get a.txt -o b",
              "push a.txt /tmp", "pull /tmp/a.txt", "pull /tmp/a.txt b",
              "net plug -p 23 -p 8000:80", "net show", "phone plug --to 6000", "phone show",
              "changes", "test --quick", "snap load clean", "snap prune",
@@ -127,6 +130,25 @@ def test_a_message_reaches_the_vm(app, http):
     assert http.post("/api/vms/a/most", json=message).status_code == 200
     assert http.post("/api/vms/a/most", json=message | {"data": "0"}).status_code == 422
     assert sent == [(0x15, 0x0C, 0xC04, b"\x01")]
+
+
+def test_the_parts_of_a_command_make_one_entry(app, http):
+    vm = app.state.fleet.get("a", create=True)
+    vm.most = lambda *message: None
+    message = {"block": 5, "instance": 0, "function": 0x221}
+    for _ in range(3):
+        http.post("/api/vms/a/most", json=message | {"part_of": "replay drive.log"})
+    http.post("/api/vms/a/most", json=message)
+    assert [e["command"] for e in http.get("/api/activity").json()] == \
+        ["cicvm -n a replay drive.log", "cicvm -n a most 05:00 221"]
+
+
+def test_the_trip_reaches_the_car(app, http):
+    vm, sent = app.state.fleet.get("a", create=True), []
+    vm.drive = lambda **values: sent.append(values) or values
+    assert http.post("/api/vms/a/car", json={"speed": 50, "average_speed": 40.5}).json() == sent[0]
+    assert http.post("/api/vms/a/car", json={"speed": -1}).status_code == 422
+    assert sent == [{"speed": 50, "average_speed": 40.5}]
 
 
 @pytest.mark.parametrize("faults", ["", "fail", "fail_next; drop", "fail_addr 0x100 0x1ff",

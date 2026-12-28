@@ -166,15 +166,20 @@ class Client:
     def press(self, key: str, hold: float = 0.1) -> None:
         self._vm("POST", "/input", {"key": key, "hold": hold})
 
-    def turn(self, steps: int) -> None:
-        self._vm("POST", "/input", {"turn": steps})
+    def turn(self, steps: int, part_of: str = "") -> None:
+        self._vm("POST", "/input", {"turn": steps, "part_of": part_of})
 
     def volume(self, steps: int) -> None:
         self._vm("POST", "/input", {"volume": steps})
 
-    def most(self, block: int, instance: int, function: int, data: bytes) -> None:
+    def drive(self, **values: float) -> dict[str, float]:
+        """Change `speed`, `range`, `consumption` or `average_speed`. Returns all of them."""
+        return self._vm("POST", "/car", values)
+
+    def most(self, block: int, instance: int, function: int, data: bytes, part_of: str = "") -> None:
         """Send a MOST status message, as a device of the car."""
-        self._vm("POST", "/most", {"block": block, "instance": instance, "function": function, "data": data.hex()})
+        self._vm("POST", "/most", {"block": block, "instance": instance, "function": function, "data": data.hex(),
+                                   "part_of": part_of})
 
     def connect(self, ports: list[tuple[int, int]] = ()) -> dict:
         """Plug a network adapter. `ports`: (port of this computer or 0 for any, port of the CIC)."""

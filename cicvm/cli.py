@@ -11,18 +11,20 @@ import shutil
 import subprocess
 import sys
 import time
-import webbrowser
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from . import __version__
-from .acceptance import Acceptance
-from .car import KEYS
+from .car import DEVICES, KEYS, KNOB, ROTATION
 from .client import DEFAULT_PORT, ApiError, Client
 from .paths import Paths, SetupError
 from .phone import ANDROID_AUTO
+from .trace import PORT, Status, listen, statuses
 
 FAILED, NO_MATCH = 125, 1      # like docker: apart from what the guest's commands return
 FOLLOW_INTERVAL = 0.2
+MAX_TURN = 200
+TRIP = {"speed": "km/h", "range": "km", "consumption": "l/100 km", "average_speed": "km/h"}
 
 
 def emit(args, value, text: str | None = None) -> None:
@@ -53,7 +55,7 @@ def doctor(vm: Client, args) -> int:
     lines = [f"{key:9} {health[key]}" for key in ("version", "engine", "firmware", "home")]
     lines += [f"missing   {problem}" for problem in health["problems"]] or ["ready"]
     if not health["problems"] and (old := size_mb(Paths.locate().stale_snapshots())):
-        lines.append(f"{old} MB of snapshots belong to another engine or firmware: cicvm snap prune removes them")
+        lines.append(f"{old} MB of snapshots belong to another engine, firmware or car: cicvm snap prune removes them")
     emit(args, health, "\n".join(lines))
     return FAILED if health["problems"] else 0
 
@@ -76,6 +78,7 @@ def test(vm: Client, args) -> int:
         emit(args, {"step": step, "passed": passed, "seconds": round(seconds, 1), "text": text},
              f"{'ok' if passed else 'FAILED':6}  {step:8} {seconds:6.1f} s  {text}")
 
+    from .acceptance import Acceptance  # slow to load, and no other command needs it
     return 0 if Acceptance(vm, report).run(reboot=not args.quick) else FAILED
 
 
@@ -106,6 +109,7 @@ def ui(vm: Client, args) -> None:
         subprocess.Popen([browser, f"--app={url}", "--window-size=1440,920"],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
+        import webbrowser
         webbrowser.open(url)
     emit(args, {"url": url}, url)
 
@@ -256,6 +260,60 @@ def turn(vm: Client, args) -> None:
 
 def volume(vm: Client, args) -> None:
     vm.volume(args.steps)
+
+
+def car(vm: Client, args) -> None:
+    values = {name: getattr(args, name) for name in TRIP if getattr(args, name) is not None}
+    trip = vm.drive(**values)
+    emit(args, trip, "\n".join(f"{name.replace('_', ' '):14} {trip[name]:g} {unit}" for name, unit in TRIP.items()))
+
+
+def imitate(vm: Client, messages: Iterable[Status], command: str) -> int:
+    """Send the messages of another car in the name of this one. Returns how many."""
+    count, position = 0, None
+    for message in messages:
+        if message.block not in DEVICES:
+            continue
+        count += 1
+        if (message.block, message.function) == (KNOB, ROTATION):       # tells where the knob is, not how far it went
+            before, position = position, int.from_bytes(message.data[3:5], "big")
+            if before is not None and (steps := (position - before + 0x8000) % 0x10000 - 0x8000):
+                vm.turn(max(-MAX_TURN, min(steps, MAX_TURN)), command)
+        else:
+            vm.most(*message.block, message.function, message.data, command)
+    return count
+
+
+def in_time(messages: Iterable[Status]) -> Iterator[Status]:
+    start, last = 0.0, float("inf")
+    for message in messages:
+        if message.time < last:         # the first one, or the CIC started again
+            start = time.monotonic() - message.time if message.time + 1 < last else start
+        last = message.time
+        time.sleep(max(0, start + message.time - time.monotonic()))
+        yield message
+
+
+def replay(vm: Client, args) -> None:
+    with open(args.file, encoding="latin-1") as lines:
+        if not (count := imitate(vm, in_time(statuses(lines)), f"replay {args.file}")):
+            raise ValueError(f"no message of the car in {args.file}")
+    emit(args, {"messages": count}, f"{count} messages")
+
+
+def mirror(vm: Client, args) -> None:
+    print(f"following {args.host}, Ctrl+C to stop", file=sys.stderr)
+    imitate(vm, statuses(listen(args.host, args.port)), f"mirror {args.host}")
+    raise OSError(f"{args.host} closed the connection")
+
+
+def record(vm: Client, args) -> None:
+    print(f"recording {args.host}, Ctrl+C to stop", file=sys.stderr)
+    with open(args.file, "x", encoding="latin-1", newline="\n", buffering=1) as file:
+        for line in listen(args.host, args.port):
+            if args.all or any(s.block in DEVICES for s in statuses([line])):
+                file.write(line.strip("\r") + "\n")
+    raise OSError(f"{args.host} closed the connection")
 
 
 def most_source(text: str) -> tuple[int, int]:
@@ -478,6 +536,19 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("steps", type=int, help="positive is clockwise")
     c = add(commands, "volume", volume, "turn the volume knob")
     c.add_argument("steps", type=int, help="positive is louder")
+    c = add(commands, "car", car, "change what the car tells about its trip, print all of it")
+    for name, unit in TRIP.items():
+        c.add_argument("--" + name.replace("_", "-"), type=float, metavar="N", help=unit)
+    c = add(commands, "replay", replay, "send what a real car told its CIC, from a recording")
+    c.add_argument("file")
+    c = add(commands, "record", record, "record a real car for replay. Only reads from it")
+    c.add_argument("host", help="address of its CIC")
+    c.add_argument("file")
+    c.add_argument("--port", type=int, default=PORT)
+    c.add_argument("--all", action="store_true", help="also the devices that replay leaves out, such as the telephone")
+    c = add(commands, "mirror", mirror, "follow a real car live. Only reads from it")
+    c.add_argument("host", help="address of its CIC")
+    c.add_argument("--port", type=int, default=PORT)
     c = add(commands, "most", most, "send a MOST status message as a device of the car")
     c.add_argument("source", type=most_source, metavar="BLOCK:INSTANCE", help="sender, in hexadecimal, such as 15:0C")
     c.add_argument("function", type=most_function, help="in hexadecimal, such as C04")
@@ -513,7 +584,7 @@ def parser() -> argparse.ArgumentParser:
                                   ("rm", snap_rm, "delete a snapshot")):
         add(snap, name, action, summary).add_argument("snapshot", metavar="NAME")
 
-    add(snap, "prune", snap_prune, "delete the snapshots of other engines and firmware, which cannot be loaded")
+    add(snap, "prune", snap_prune, "delete the snapshots of another engine, firmware or car, which cannot be loaded")
 
     eeprom = nested("eeprom", "the emulated EEPROM")
     c = add(eeprom, "read", eeprom_read, "print bytes")
@@ -550,7 +621,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.action in (serve, setup):
             return args.action(args)
-        if args.action is not quit_service:
+        if args.action not in (quit_service, record):
             vm.ensure_service()
         return args.action(vm, args) or 0
     except ApiError as e:

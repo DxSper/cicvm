@@ -18,8 +18,9 @@ from . import disk, fat, storage
 from .car import Car
 from .console import READY, SETTLED, Console
 from .display import Display
-from .engine import DISK_ADDRESS, FRAME, LOG, LOOPBACK, Engine, free_ports
+from .engine import DISK_ADDRESS, FRAME, LOG, Engine
 from .guest import CommandTimeout, Gps, LostOutput, Shell, ShellError
+from .loopback import LOOPBACK, free_ports
 from .paths import Paths
 from .phone import ANDROID_AUTO, Phone
 from .video import Video, Viewer
@@ -100,7 +101,7 @@ class VM:
         self._lock = threading.RLock()
         self._power = threading.Lock()      # held while an engine starts or the VM is stopped for good
         self._stopped = False
-        self._saved_car = (0, 0, 0, False)
+        self._saved_car: list = []
         self._baseline: dict | None = None      # files and EEPROM at the last snapshot
 
     # ---- state
@@ -270,7 +271,7 @@ class VM:
             self._require_nothing_plugged()
             with contextlib.suppress(ShellError):
                 self._shell.run("sync", 10)
-            state = self.paths.home / "run" / f"{self.name}.snap"
+            state, trip = self.paths.home / "run" / f"{self.name}.snap", self.drive()
             try:
                 with self._kept("flash") as flash, self._kept("disk") as disk_image:
                     eeprom = self._copy_storage(flash, disk_image)
@@ -281,6 +282,7 @@ class VM:
                 self._launch()
                 self._read_snapshot(state)
                 self.loaded = ""
+                self.car.drive(**trip)
             except Exception as e:
                 self._shutdown()
                 self.state, self.error = "failed", str(e)
@@ -363,6 +365,11 @@ class VM:
         self._require()
         self.car.volume(steps)
 
+    def drive(self, **values: float) -> dict[str, float]:
+        """Change what the car tells about its trip. Returns all of it."""
+        self._require()
+        return self.car.drive(**values)._asdict()
+
     def most(self, block: int, instance: int, function: int, data: bytes) -> None:
         """Send a MOST message as a control of the car would."""
         self._require()
@@ -439,7 +446,7 @@ class VM:
                 raise VMError(f"the snapshot {file.stem} is damaged: {e}") from e
             self.loaded = ""
             self._engine.monitor.checked(f"cic_snap read {file.as_posix()}")
-        self._saved_car, self._baseline = tuple(beside["car"]), beside.get("storage")
+        self._saved_car, self._baseline = beside["car"], beside.get("storage")
         self.car.state = self._saved_car
         self.video.cut()
 

@@ -6,7 +6,7 @@ import contextlib
 import socket
 import threading
 
-from .engine import LOOPBACK, connect
+from .loopback import LOOPBACK, connect
 
 ANDROID_AUTO = LOOPBACK, 5277   # "head unit server" of Android Auto, once forwarded with adb
 

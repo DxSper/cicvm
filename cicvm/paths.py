@@ -13,6 +13,7 @@ PACKAGE = Path(__file__).resolve().parent
 ENGINE_EXE = "qemu-system-sh4.exe" if os.name == "nt" else "qemu-system-sh4"
 ENGINE_STAMP = "VERSION"
 FIRMWARE_FILES = ("ifs.bin", "flash.img")
+CAR = 2         # goes up when the CIC finds other devices in the car: it only looks for them as it starts
 
 
 class SetupError(Exception):
@@ -76,14 +77,15 @@ class Paths:
             raise SetupError("; ".join(problems))
 
     def snapshots(self) -> Path:
-        """Snapshots only fit the engine and firmware they were taken with."""
+        """Snapshots only fit the engine, the firmware and the car they were taken with."""
         digest = hashlib.sha256(self.engine.read_bytes())
+        digest.update(f"car {CAR}".encode())
         for name in FIRMWARE_FILES:
             info = (self.firmware / name).stat()
             digest.update(f"{name} {info.st_size} {info.st_mtime_ns}".encode())
         return self.home / "snapshots" / digest.hexdigest()[:12]
 
     def stale_snapshots(self) -> list[Path]:
-        """Snapshots of another engine or firmware: nothing can load them."""
+        """Snapshots of another engine, firmware or car: nothing can load them."""
         current = self.snapshots()
         return [f for f in current.parent.glob("*/*") if f.is_file() and f.parent != current]

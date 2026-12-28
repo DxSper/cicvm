@@ -1,10 +1,14 @@
+import json
 import socket
+from datetime import datetime
 
 import pytest
 
 from cicvm import image
 from cicvm.car import (
     BUTTON,
+    CLOCK,
+    CLUSTER,
     CONFIGURATION,
     IGNITION,
     IGNITION_ON,
@@ -14,10 +18,14 @@ from cicvm.car import (
     MAX_DATA,
     PANEL,
     POWER,
+    RANGE,
+    SPEED,
     VEHICLE,
     VOLUME,
     WHEEL,
     Car,
+    clock,
+    clock_time,
     messages,
 )
 
@@ -25,9 +33,10 @@ from cicvm.car import (
 @pytest.fixture
 def cic():
     """The car, what the CIC receives from it, and what the CIC sends to it."""
-    car = Car()
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.bind(("127.0.0.1", car.in_port))
+        s.bind(("127.0.0.1", 0))
+        car = Car()
+        car.in_port = s.getsockname()[1]
         s.settimeout(5)
 
         def received() -> tuple[int, bytes]:
@@ -51,7 +60,8 @@ def message(received):
 
 def test_messages_are_numbered_and_carry_their_length(cic):
     car, received, _ = cic
-    car.state = (0, 0, 0xFF, False)
+    position, count, _, *rest = car.state
+    car.state = [position, count, 0xFF, *rest]
     car.message(*PANEL, POWER, b"\x01")
     car.message(*VEHICLE, 0x221, b"")
     assert received() == (4, bytes.fromhex("ff010c0101150c0c040c000100ff01fade"))
@@ -72,8 +82,9 @@ def test_the_cic_joins_the_network_and_finds_the_car(cic):
     send(3, "03006a931efd010300")
     assert [received() for _ in JOIN] == [(3, bytes.fromhex(event)) for event in JOIN]
     assert message(received) == (VEHICLE, IGNITION, IGNITION_ON)
+    assert message(received)[:2] == (CLUSTER, CLOCK)
     send(4, "00010b04010101000001000000fffade")
-    assert message(received) == ((1, 1), 0, bytes(VEHICLE + PANEL + WHEEL + KNOB))
+    assert message(received) == ((1, 1), 0, bytes(VEHICLE + PANEL + WHEEL + KNOB + CLUSTER))
 
 
 def test_a_subscriber_gets_the_present_state(cic):
@@ -81,6 +92,56 @@ def test_a_subscriber_gets_the_present_state(cic):
     send(4, "0201140101150c000100000900ff0101000c010c050c04fade")
     assert message(received) == (PANEL, VOLUME, bytes(2))
     assert message(received) == (PANEL, POWER, bytes(1))
+
+
+def test_the_clock_has_the_layout_of_the_cluster():
+    assert clock(datetime(2026, 12, 28, 22, 33, 16)) == bytes.fromhex("0000 05 162110 1c0f0c 07ea")
+
+
+def test_drive_sends_what_changed_and_keeps_it(cic):
+    car, received, send = cic
+    assert car.drive(speed=50.5).speed == 50.5
+    assert message(received) == (VEHICLE, SPEED, (505).to_bytes(2, "big"))
+    car.drive(range=432)
+    assert message(received) == (CLUSTER, RANGE, bytes.fromhex("000001b0000001"))
+    car.message(*VEHICLE, SPEED, b"\x04\xb0")
+    message(received)
+    assert car.drive().speed == 50.5            # asking sends nothing
+    car.drive(range=433)
+    assert message(received)[1] == RANGE
+    car.drive(speed=50.5, range=432)
+    message(received), message(received)
+    saved = json.loads(json.dumps(car.state))
+    car.drive(speed=0)
+    message(received)
+    car.state = saved
+    assert car.drive() == (50.5, 432, 7.5, 50)
+    send(4, "02010d01010500022101000200ff0000fade")
+    assert message(received) == (VEHICLE, SPEED, (505).to_bytes(2, "big"))
+
+
+def test_the_clock_goes_on_from_the_time_it_is_told(cic):
+    car, received, send = cic
+    car.message(*CLUSTER, CLOCK, clock(datetime(2020, 1, 2, 3, 4, 5)))
+    car.message(*CLUSTER, CLOCK, b"\xff")
+    message(received), message(received)
+    car.state = json.loads(json.dumps(car.state))
+    send(4, "02010e0101e000051501000200ff0000fade")
+    block, function, data = message(received)
+    assert (block, function) == (CLUSTER, CLOCK)
+    assert 0 <= (clock_time(data) - datetime(2020, 1, 2, 3, 4, 4)).total_seconds() < 10
+
+
+def test_only_the_state_of_the_car_lasts(cic):
+    car, received, send = cic
+    car.message(*VEHICLE, 0x228, b"\x05")
+    car.message(*PANEL, VOLUME, b"\x02\x01")
+    message(received), message(received)
+    send(4, "02011201010500000100000700ff01010002280221fade")
+    assert message(received) == (VEHICLE, 0x228, b"\x05")
+    message(received)
+    send(4, "0201140101150c000100000900ff0101000c010c050c04fade")
+    assert message(received) == (PANEL, VOLUME, bytes(2))
 
 
 def test_the_hmi_configures_the_knob(cic):

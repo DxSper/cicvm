@@ -34,7 +34,7 @@ cicvm snap load clean                   # next run starts from the same state
 exit $status
 ```
 
-`snap save` and `snap load` need the stick unplugged. `snap load` restores memory, CPU, devices, flash, hard disk and EEPROM. Snapshots are shared by all VMs. They belong to one engine and firmware: with another, take them again. `cicvm snap prune` then deletes the old ones.
+`snap save` and `snap load` need the stick unplugged. `snap load` restores memory, CPU, devices, flash, hard disk and EEPROM. Snapshots are shared by all VMs. They belong to one engine and firmware, and to the devices that cicvm simulates in the car: when one of them changes, take them again. `cicvm snap prune` then deletes the old ones.
 
 ## Copying files
 
@@ -104,7 +104,7 @@ Any other language can use the HTTP API. Its reference is on <http://127.0.0.1:7
 
 ## The car
 
-cicvm plays the rest of the car on the CIC's MOST network: the iDrive controller, the panel with the volume knob, the steering wheel, and the vehicle with its ignition on. The CIC's own programs find these devices and listen to them, as in the car.
+cicvm plays the rest of the car on the CIC's MOST network: the iDrive controller, the panel with the volume knob, the steering wheel, the instrument cluster, and the vehicle with its ignition on. The CIC's own programs find these devices and listen to them, as in the car.
 
 ```console
 $ cicvm turn 2
@@ -115,13 +115,42 @@ $ cicvm key power
 
 `power` is a press on the volume knob: it mutes the CIC, and a second press brings it back.
 
+The CIC also gets the time of your computer, and the values of its on-board computer:
+
+```console
+$ cicvm car --speed 50 --range 432
+speed          50 km/h
+range          432 km
+consumption    7.5 l/100 km
+average speed  50 km/h
+```
+
+### Messages of a real car
+
+The CIC of a car writes every message to its TCP port 7331. Record them, then play them to a VM with the same timing:
+
+```console
+$ cicvm record 169.254.10.20 drive.log
+$ cicvm replay drive.log
+$ cicvm mirror 169.254.10.20
+```
+
+`mirror` plays them live instead. The CIC sends them in bursts, so the VM can be 10 seconds late. Neither command sends anything to the car. They were tested on the CIC of another VM, not yet on a car.
+
+- Only the devices listed below are played, and `record` keeps no other: nothing of the telephone, such as names, is in the file unless you add `--all`.
+- The last values stay after a replay, also a switched off ignition. This switches it on: `cicvm most 05:00 220 00 00 01 01 00 00 01 00`.
+- As any command, a message resumes a paused VM.
+
+### Other messages
+
 `cicvm most` sends any other status message. It takes the sender, the function and the data, all in hexadecimal. This is the steering wheel, one step louder:
 
 ```console
 $ cicvm most 15:02 401 00 00 02 01
 ```
 
-- The network has the senders `05:00` (vehicle), `15:0C` (panel), `15:02` (steering wheel) and `E5:01` (iDrive). The CIC ignores messages from others.
+- The network has the senders `05:00` (vehicle), `E0:00` (instrument cluster), `15:0C` (panel), `15:02` (steering wheel) and `E5:01` (iDrive). The CIC ignores messages from others.
+- The VM keeps the last message of the vehicle and of the cluster for programs that subscribe later.
 - These messages also reach the programs that read `/dev/ipc/ioc/ch4`, such as those that take the iDrive knob from the HMI.
 - The VM has no amplifier. The CIC handles the volume, but nothing plays sound.
 
