@@ -68,9 +68,13 @@ class Monitor:
         self._read(15)
 
     def _read(self, timeout: float) -> bytes:
-        self._socket.settimeout(timeout)
+        deadline = time.monotonic() + timeout
         data = b""
         while not data.endswith(self.PROMPT):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("timed out")
+            self._socket.settimeout(left)
             chunk = self._socket.recv(1 << 20)
             if not chunk:
                 raise EngineError("the engine closed its monitor")

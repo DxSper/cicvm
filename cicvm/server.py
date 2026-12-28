@@ -21,6 +21,7 @@ from .fleet import Fleet, UnknownVM
 from .guest import CommandTimeout, ShellError
 from .knob import KEYS
 from .paths import PACKAGE, Paths, SetupError
+from .phone import ANDROID_AUTO
 from .vm import VMError
 
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -59,6 +60,11 @@ Port = Annotated[int, Field(ge=0, le=65535)]
 
 class Network(BaseModel):
     ports: list[tuple[Port, Port]] = Field([], description="[port of this computer or 0 for any, port of the CIC]")
+
+
+class PhoneApplication(BaseModel):
+    host: str = Field(ANDROID_AUTO[0], pattern=r"^[\w.-]+$")
+    port: Annotated[int, Field(ge=1, le=65535)] = ANDROID_AUTO[1]
 
 
 class SnapshotName(BaseModel):
@@ -279,6 +285,20 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
     def disconnect(name: str, agent: Agent = "") -> dict:
         with do(name, agent, "net unplug"):
             fleet.get(name).disconnect()
+        return {}
+
+    # ---- phone
+
+    @app.post("/api/vms/{name}/phone", tags=["phone"])
+    def plug_phone(name: str, body: PhoneApplication, agent: Agent = "") -> dict:
+        """Plug an Android phone with the accessory mode. A TCP server plays its application."""
+        with do(name, agent, f"phone plug --to {body.host}:{body.port}"):
+            return fleet.get(name).plug_phone((body.host, body.port))
+
+    @app.delete("/api/vms/{name}/phone", tags=["phone"])
+    def unplug_phone(name: str, agent: Agent = "") -> dict:
+        with do(name, agent, "phone unplug"):
+            fleet.get(name).unplug_phone()
         return {}
 
     # ---- snapshots

@@ -19,6 +19,7 @@
 #include "qapi/error.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/sh4/sh.h"
 #include "hw/pci/pci_device.h"
 #include "hw/pci/pci_host.h"
@@ -29,6 +30,7 @@
 #include "migration/vmstate.h"
 #include "monitor/hmp.h"
 #include "monitor/monitor.h"
+#include "monitor/qdev.h"
 #include "qobject/qdict.h"
 #include "hw/sh4/cic_snap.h"
 
@@ -1141,6 +1143,28 @@ static const TypeInfo cic_pci_types[] = {
 };
 DEFINE_TYPES(cic_pci_types)
 
+/* uPD720101 in slot 2, irq IRL 4 (pci.cfg: setirq -s 2 -i 4): one high speed controller, and two full speed
+ * ones that take over its ports when a slower device is plugged (io-usb -dohci pindex=0,pindex=1 -dehci pindex=0). */
+static void usb_init(PCIBus *bus)
+{
+    static const unsigned ports[] = { 3, 2 };
+    unsigned first = 0;
+    PCIDevice *ehci = pci_new_multifunction(PCI_DEVFN(2, 2), "ich9-usb-ehci1");
+
+    qdev_set_id(DEVICE(ehci), g_strdup("usb"), &error_fatal);
+    qdev_prop_set_uint32(DEVICE(ehci), "maxframes", 8);     /* looks for new transfers every 5 ms when idle, not 64 */
+    pci_realize_and_unref(ehci, bus, &error_fatal);
+    for (int i = 0; i < ARRAY_SIZE(ports); i++) {
+        PCIDevice *ohci = pci_new_multifunction(PCI_DEVFN(2, i), "pci-ohci");
+
+        qdev_prop_set_string(DEVICE(ohci), "masterbus", "usb.0");
+        qdev_prop_set_uint32(DEVICE(ohci), "firstport", first);
+        qdev_prop_set_uint32(DEVICE(ohci), "num-ports", ports[i]);
+        pci_realize_and_unref(ohci, bus, &error_fatal);
+        first += ports[i];
+    }
+}
+
 void cic_pci_init(MemoryRegion *sysmem, qemu_irq irq, qemu_irq irq_carmine, qemu_irq irq_usb)
 {
     DeviceState *dev = qdev_new(TYPE_CIC_PCIC);
@@ -1158,11 +1182,8 @@ void cic_pci_init(MemoryRegion *sysmem, qemu_irq irq, qemu_irq irq_carmine, qemu
     if (!getenv("CIC_NOCARMINE")) {
         pci_create_simple(bus, PCI_DEVFN(5, 0), "cic-carmine");
     }
-    /* OHCI USB host controller (uPD720101-class) in slot 2: io-usb finds it by
-     * PCI enumeration (-dohci pindex=0); IRQ routed to IRL 4 (pci.cfg: setirq -s 2 -i 4).
-     * CIC_NOUSB disables it. The USB stick is attached on the command line (-device usb-storage). */
     if (!getenv("CIC_NOUSB")) {
-        pci_create_simple(bus, PCI_DEVFN(2, 0), "pci-ohci");
+        usb_init(bus);
     }
     if (getenv("CIC_NOFPGA")) {
         /* diagnostics */

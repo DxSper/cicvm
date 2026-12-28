@@ -107,6 +107,23 @@ en0 10.0.2.15
 - FTP logs in, but cannot transfer files: it needs more ports, chosen as it runs. Use a USB stick.
 - `snap save`, `snap load` and `reboot` need the adapter unplugged.
 
+## Android phone
+
+`cicvm phone plug` plugs a phone that has the accessory mode (AOA 2), which head units use for Android Auto. Your program on the CIC finds `18d1:4ee1`, asks for the accessory mode, and gets `18d1:2d00` with two bulk endpoints, at 480 Mb/s.
+
+A TCP server plays the application of the phone. It gets one connection for each accessory session, when the CIC sends its first bytes:
+
+```console
+$ cicvm phone plug --to 6000
+127.0.0.1:6000 waiting for the CIC
+```
+
+Without `--to`, the server is `127.0.0.1:5277`: the head unit server of Android Auto, on a real phone. Start it from the developer settings of Android Auto, then run `adb forward tcp:5277 tcp:5277`.
+
+- `phone show` tells whether the application answered.
+- Once in accessory mode, the phone stays in it until it is unplugged, as a real one does.
+- `snap save`, `snap load` and `reboot` need the phone unplugged.
+
 ## EEPROM faults
 
 `cicvm eeprom arm` makes the guest's next writes fail, to test code that must survive it:

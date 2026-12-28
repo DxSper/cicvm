@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from .paths import Paths
+from .phone import ANDROID_AUTO
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 7785
@@ -154,6 +155,13 @@ class Client:
 
     def disconnect(self) -> None:
         self._vm("DELETE", "/network")
+
+    def plug_phone(self, target: tuple[str, int] = ANDROID_AUTO) -> dict:
+        """Plug an Android phone. The TCP server at this address plays its application."""
+        return self._vm("POST", "/phone", {"host": target[0], "port": target[1]})
+
+    def unplug_phone(self) -> None:
+        self._vm("DELETE", "/phone")
 
     def plug(self, path: Path | str, usb0: bool = False) -> dict:
         return self._vm("POST", "/usb", {"path": str(Path(path).resolve()), "usb0": usb0})

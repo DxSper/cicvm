@@ -13,10 +13,11 @@ from pathlib import Path
 from . import disk, fat, storage
 from .console import READY, SETTLED, Console
 from .display import Display
-from .engine import DISK_ADDRESS, FRAME, LOG, Engine
+from .engine import DISK_ADDRESS, FRAME, LOG, LOOPBACK, Engine, free_ports
 from .guest import CommandTimeout, Gps, LostOutput, Shell, ShellError
 from .knob import Knob
 from .paths import Paths
+from .phone import ANDROID_AUTO, Phone
 
 BOOT_SILENCE = 300             # a start that logs nothing for this long is stuck
 BOOT_ATTEMPTS = 3
@@ -66,6 +67,7 @@ class VM:
         self.task = ""                  # what holds the VM right now
         self.stick: dict | None = None
         self.network: dict | None = None
+        self.phone: Phone | None = None
         self.loaded = ""                # snapshot held in the engine's memory
         self.warp = self.paused = False
         self.launches = 0
@@ -111,14 +113,16 @@ class VM:
             raise VMError("unplug the USB stick first")
         if self.network:
             raise VMError("unplug the network adapter first: cicvm net unplug")
+        if self.phone:
+            raise VMError("unplug the phone first: cicvm phone unplug")
 
     def status(self) -> dict:
-        engine = self._engine
+        engine, phone = self._engine, self.phone
         if self.state == "ready" and engine and not engine.alive:
             self.state, self.error = "failed", engine.last_words() or "the engine stopped"
         status = {"name": self.name, "state": self.state, "error": self.error, "task": self.task,
                   "snapshot": self.loaded, "warp": self.warp, "paused": self.paused, "usb": self.stick,
-                  "network": self.network}
+                  "network": self.network, "phone": phone.status() if phone else None}
         if engine and engine.alive:
             status |= engine.usage()
             status["uptime"] = round(time.monotonic() - self._started)
@@ -195,7 +199,7 @@ class VM:
             self._gps = Gps(self._engine.gps_port)
             self._shell: Shell | None = None
         self.launches += 1
-        self._started, self._sticks, self._adapters = time.monotonic(), 0, 0
+        self._started, self._sticks, self._adapters, self._phones = time.monotonic(), 0, 0, 0
         self.stick, self.network, self.loaded, self.warp, self.paused = None, None, "", False, False
 
     def _await_ready(self) -> None:
@@ -296,7 +300,9 @@ class VM:
         self.knob.close()
         if self._shell:
             self._shell.close()
-        self._engine, self.stick, self.network, self.loaded = None, None, None, ""
+        if self.phone:
+            self.phone.close()
+        self._engine, self.stick, self.network, self.phone, self.loaded = None, None, None, None, ""
 
     def pause(self) -> None:
         """Freeze the guest and its clock. The next operation resumes it."""
@@ -559,6 +565,35 @@ class VM:
         self._engine.monitor(f"device_del nic{self._adapters}")
         time.sleep(1.5)         # the guest has to notice before the network goes away
         self._engine.monitor(f"netdev_del net{self._adapters}")
+
+    # ---- phone
+
+    def plug_phone(self, target: tuple[str, int] = ANDROID_AUTO) -> dict:
+        """Plug an Android phone with the accessory mode. A TCP server plays its application."""
+        with self.reserve("phone plug"):
+            self._require()
+            if self.phone:
+                raise VMError("a phone is already plugged in")
+            self._phones += 1
+            local, = free_ports(1)
+            self._attach(f"chardev-add socket,id=app{self._phones},host={LOOPBACK},port={local},server=on,wait=off")
+            try:
+                self._attach(f"device_add usb-android,id=phone{self._phones},chardev=app{self._phones}")
+            except VMError:
+                self._engine.monitor(f"chardev-remove app{self._phones}")
+                raise
+            self.phone = Phone(local, target)
+            return self.phone.status()
+
+    def unplug_phone(self) -> None:
+        with self.reserve("phone unplug"):
+            self._require()
+            if not self.phone:
+                raise VMError("no phone is plugged in")
+            self.phone.close()
+            self._engine.monitor(f"device_del phone{self._phones}")
+            self._engine.monitor(f"chardev-remove app{self._phones}")
+            self.phone = None
 
     def stick_image(self) -> fat.Image:
         if self.stick:

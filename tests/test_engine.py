@@ -1,6 +1,8 @@
 from collections import deque
 from types import SimpleNamespace
 
+import pytest
+
 from cicvm import engine
 
 
@@ -23,3 +25,29 @@ def test_processor_use_is_averaged_over_the_last_minute(monkeypatch):
     assert run(30, 0.0)["cores"] == 0.5
     assert run(60, 0.2)["cores"] == 0.2
     assert len(vm._samples) <= 62
+
+
+class Dripping:
+    """A monitor socket that takes 10 ms to give each fragment."""
+
+    def __init__(self, clock, fragments):
+        self.clock, self.fragments = clock, list(fragments)
+
+    def settimeout(self, seconds):
+        assert seconds > 0
+
+    def recv(self, _):
+        self.clock[0] += 0.01
+        return self.fragments.pop(0)
+
+
+def test_monitor_time_limit_covers_the_whole_reply(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(engine.time, "monotonic", lambda: clock[0])
+    monitor = object.__new__(engine.Monitor)
+
+    monitor._socket = Dripping(clock, [b"OK (qe", b"mu) "])
+    assert monitor._read(0.05) == b"OK (qemu) "
+    monitor._socket = Dripping(clock, [b"x"] * 20 + [b"(qemu) "])
+    with pytest.raises(TimeoutError):
+        monitor._read(0.05)

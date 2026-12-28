@@ -12,7 +12,8 @@ The engine is QEMU 11.1.2 for SH-4 with a CIC board. `engine/overlay` holds new 
 | `0006-gdb-breakpoints` | breakpoints that also stop chained code |
 | `0007-ohci-long-writes` | USB writes above 2 KB, which made the CIC lose the stick |
 | `0008-ocbp-translation` | `ocbp` translates its address, which the QNX kernel relies on |
-| `0009-usb-asix` | build of the USB Ethernet adapter |
+| `0009-usb-devices` | build of the USB Ethernet adapter and of the Android phone |
+| `0010-windows-socket-close` | on Windows, closing a connection really closes it |
 
 ## What makes it fast
 

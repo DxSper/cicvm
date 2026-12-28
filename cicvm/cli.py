@@ -18,6 +18,7 @@ from .acceptance import Acceptance
 from .client import DEFAULT_PORT, ApiError, Client
 from .knob import KEYS
 from .paths import Paths, SetupError
+from .phone import ANDROID_AUTO
 
 FAILED, NO_MATCH = 125, 1      # like docker: apart from what the guest's commands return
 FOLLOW_INTERVAL = 0.2
@@ -263,6 +264,32 @@ def net_unplug(vm: Client, args) -> None:
     vm.disconnect()
 
 
+def address(text: str) -> tuple[str, int]:
+    host, _, port = text.rpartition(":")
+    if not 0 < int(port) < 65536:
+        raise ValueError
+    return host or ANDROID_AUTO[0], int(port)
+
+
+def show_phone(args, phone: dict | None) -> None:
+    text = "unplugged"
+    if phone:
+        text = f"{phone['to']} {'connected' if phone['connected'] else 'waiting for the CIC'}"
+    emit(args, phone, "\n".join(filter(None, (text, phone and phone["error"]))))
+
+
+def phone_plug(vm: Client, args) -> None:
+    show_phone(args, vm.plug_phone(args.to))
+
+
+def phone_show(vm: Client, args) -> None:
+    show_phone(args, vm.status()["phone"])
+
+
+def phone_unplug(vm: Client, args) -> None:
+    vm.unplug_phone()
+
+
 def usb_plug(vm: Client, args) -> None:
     reply = vm.plug(args.path, args.usb0)
     emit(args, reply, reply["mount"])
@@ -417,6 +444,13 @@ def parser() -> argparse.ArgumentParser:
                    help="open a port of the CIC to the programs of this computer")
     add(net, "show", net_show, "print the address and the open ports")
     add(net, "unplug", net_unplug, "remove the adapter")
+
+    phone = nested("phone", "simulated Android phone, for Android Auto")
+    c = add(phone, "plug", phone_plug, "plug a phone that has the accessory mode")
+    c.add_argument("--to", type=address, default=ANDROID_AUTO, metavar="[HOST:]PORT",
+                   help=f"TCP server that plays the phone's application (default: {ANDROID_AUTO[0]}:{ANDROID_AUTO[1]})")
+    add(phone, "show", phone_show, "print the state of its application")
+    add(phone, "unplug", phone_unplug, "remove the phone")
 
     snap = nested("snap", "snapshots of a running VM")
     add(snap, "ls", snap_ls, "list snapshots")

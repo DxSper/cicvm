@@ -105,7 +105,8 @@ def test_stream_sends_status(http):
 def test_every_command_parses():
     lines = ["up --cold", "-n two down", "sh ls -l /", "log -f -g Error -l 5", "wait READY --from 0 -t 5",
              "key menu push", "turn -3", "usb plug . --usb0", "usb get a.txt -o b",
-             "net plug -p 23 -p 8000:80", "net show", "changes", "test --quick", "snap load clean", "snap prune",
+             "net plug -p 23 -p 8000:80", "net show", "phone plug --to 6000", "phone show",
+             "changes", "test --quick", "snap load clean", "snap prune",
              "pause", "resume", "eeprom read 0x100 32", "eeprom arm", "warp on", "activity -a", "ui --tab"]
     for line in lines:
         assert callable(cli.parser().parse_args(line.split()).action)
