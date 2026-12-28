@@ -57,7 +57,7 @@ class Acceptance:
         self.eeprom = b""
 
     def run(self, reboot: bool = True) -> bool:
-        steps = [self.boot, self.save, self.usb, self.changes, self.network, self.reboot, self.restore]
+        steps = [self.boot, self.save, self.usb, self.copies, self.changes, self.network, self.reboot, self.restore]
         if not reboot:
             steps.remove(self.reboot)
         try:
@@ -106,6 +106,19 @@ class Acceptance:
         expect("script output", self.sh(f"ksh {mount}/install.sh /fs/usb0"), "installed")
         self.vm.unplug()
         expect("file on the stick", self.vm.stick_file("result.txt"), self.token.encode())
+
+    def copies(self) -> None:
+        """a folder goes to the CIC and comes back the same"""
+        copy = f"{DISK}/copy-{self.token}"
+        contents = {"Mixed Case.txt": self.token.encode(), "big": secrets.token_bytes(200_000)}
+        with tempfile.TemporaryDirectory() as folder:
+            source, back = Path(folder, "source"), Path(folder, "back")
+            source.mkdir()
+            for name, data in contents.items():
+                Path(source, name).write_bytes(data)
+            self.vm.push(source, copy)
+            self.vm.pull(copy, back)
+            expect("files copied back", {file.name: file.read_bytes() for file in back.iterdir()} == contents, True)
 
     def changes(self) -> None:
         """the new files and the EEPROM byte are listed"""

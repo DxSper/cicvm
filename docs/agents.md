@@ -8,7 +8,7 @@ Everything goes through one local service on `127.0.0.1:7785`. The CLI, the inte
 - `cicvm sh` returns the exit status of the guest command. cicvm's own failures return 125.
 - The guest shell keeps its directory and variables between commands. `exit` starts a new one.
 - `cicvm test` tries everything an installer needs on a VM of its own, in about three minutes, and returns 0 if all of it works. `--quick` leaves out the reboot.
-- Quote the whole guest command: Git Bash rewrites a separate `/path` argument.
+- Quote the whole guest command. Git Bash rewrites an argument that starts with `/`: start it with `//`.
 - `cicvm wait` returns 1 when nothing matched in time.
 - `--json`, before the command, prints JSON.
 - `CICVM_VM` selects the VM and `CICVM_AGENT` names you in the activity log.
@@ -35,6 +35,23 @@ exit $status
 ```
 
 `snap save` and `snap load` need the stick unplugged. `snap load` restores memory, CPU, devices, flash, hard disk and EEPROM. Snapshots are shared by all VMs. They belong to one engine and firmware: with another, take them again. `cicvm snap prune` then deletes the old ones.
+
+## Copying files
+
+```console
+$ cicvm push build/app /mnt/hbuser/app
+$ cicvm sh /mnt/hbuser/app
+$ cicvm pull /mnt/hbuser/results
+C:\work\results
+```
+
+`push` and `pull` copy one file or one folder, in about ten seconds. As with `cp`, a target that is a folder receives the copy inside it. The network, a stick or a phone may stay plugged in.
+
+- Names keep their case and accents, up to what your computer accepts. From Windows, every file arrives executable.
+- `pull` copies what links point to.
+- `/tmp` is in memory and holds no folders: copy its files one by one.
+- In Git Bash, start the paths of the CIC with `//`: it rewrites `/mnt/hbuser`.
+- To test an installer, use a stick: it is what the car will see.
 
 ## What did my installer change?
 

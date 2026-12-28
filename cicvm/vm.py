@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
+import shlex
 import shutil
+import tarfile
+import tempfile
 import threading
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import disk, fat, storage
 from .console import READY, SETTLED, Console
@@ -29,6 +33,9 @@ ADAPTER_TIMEOUT = 20
 SERVER_TIMEOUT = 20
 FTP, TELNET = 21, 23
 STICK_TIMEOUT = 240
+MOUNTS, DISKS = "/mnt/umass*", "/dev/umass/*"
+COPY_TIMEOUT = 900
+COPY_ROOM = 16 << 20           # bytes; the end of an archive, and what `du` does not count
 READY_SNAPSHOT = "ready"
 SNAPSHOT_FILES = threading.Lock()         # a snapshot is two files, shared by every VM
 SNAPSHOT_NAME = re.compile(r"\w[\w.-]{0,63}")
@@ -57,6 +64,16 @@ class Wedged(VMError):
     """
 
 
+def unfit_for_windows(names: list[str]) -> str:
+    """The first name Windows refuses, turns into a hidden stream, or confuses with another."""
+    seen = set()
+    for name in names:
+        if set(name) & set('<>:"|?*\\') or name.lower() in seen:
+            return name
+        seen.add(name.lower())
+    return ""
+
+
 class VM:
     def __init__(self, name: str, paths: Paths):
         self.name = name
@@ -73,6 +90,7 @@ class VM:
         self.launches = 0
         self.console = Console(self.rundir / LOG)
         self.last_image: Path | None = None
+        self._stick = ""                # its name in the engine
         self._sticks = 0
         self._started = 0.0
         self._engine: Engine | None = None
@@ -443,7 +461,7 @@ class VM:
     def plug(self, source: Path, usb0: bool = False) -> str:
         """Plug a disk image, or a folder turned into one. Return the mount point."""
         with self.reserve(f"plug {Path(source).name}"):
-            engine = self._require()
+            self._require()
             if self.stick:
                 raise VMError("a USB stick is already plugged in")
             source = Path(source).resolve()
@@ -453,41 +471,141 @@ class VM:
                 fat.build(source, image)
             elif source.suffix.lower() not in IMAGE_SUFFIXES or not source.is_file():
                 raise VMError(f"neither a folder nor a disk image: {source}")
-            self._sticks += 1
-            drive, device = f"drive{self._sticks}", f"stick{self._sticks}"
-            before = self._mounts()
-            engine.monitor(f"drive_add 0 if=none,id={drive},file={image.as_posix()},format=raw")
-            engine.monitor(f"device_add usb-storage,id={device},drive={drive}")
-            deadline = time.monotonic() + STICK_TIMEOUT
+            before = self._paths(MOUNTS)
+            stick = self._insert(image)
             try:
-                while not (new := self._mounts() - before):
-                    if time.monotonic() > deadline:
-                        raise VMError("the CIC did not mount the USB stick")
-                    time.sleep(0.5)
+                mount = self._new_path(MOUNTS, before, "the CIC did not mount the USB stick")
             except Exception:
-                engine.monitor(f"device_del {device}")
-                engine.monitor(f"drive_del {drive}")
+                self._eject(stick)
                 raise
-            self.stick = {"source": str(source), "image": str(image), "mount": new.pop()}
+            self._stick, self.stick = stick, {"source": str(source), "image": str(image), "mount": mount}
             if usb0:
                 self._sh(f"rm -f /fs/usb0; ln -sP {self.stick['mount']} /fs/usb0")
             return self.stick["mount"]
 
-    def _mounts(self) -> set[str]:
-        return set(re.findall(r" on (/mnt/umass\w+)", self._shell.run("mount")[0]))
+    def _insert(self, image: Path) -> str:
+        self._sticks += 1
+        stick = f"stick{self._sticks}"
+        self._engine.monitor(f"drive_add 0 if=none,id={stick}-image,file={image.as_posix()},format=raw")
+        self._engine.monitor(f"device_add usb-storage,id={stick},drive={stick}-image")
+        return stick
+
+    def _eject(self, stick: str) -> None:
+        self._engine.monitor(f"device_del {stick}")
+        time.sleep(1.5)         # the guest has to notice before the image goes away
+        self._engine.monitor(f"drive_del {stick}-image")
+
+    def _paths(self, pattern: str) -> set[str]:
+        return set(self._shell.run(f"echo {pattern}")[0].split()) - {pattern}
+
+    def _new_path(self, pattern: str, before: set[str], problem: str) -> str:
+        deadline = time.monotonic() + STICK_TIMEOUT
+        while not (new := self._paths(pattern) - before):
+            if time.monotonic() > deadline:
+                raise VMError(problem)
+            time.sleep(0.2)
+        return min(new, key=len)
 
     def unplug(self) -> None:
         """Unmount and remove the stick. Its image keeps what the CIC wrote."""
         with self.reserve("unplug"):
-            engine = self._require()
+            self._require()
             if not self.stick:
                 raise VMError("no USB stick is plugged in")
             self._sh(f"cd /; sync; umount {self.stick['mount']}")
-            engine.monitor(f"device_del stick{self._sticks}")
-            time.sleep(1.5)     # the guest has to notice before the drive goes away
-            engine.monitor(f"drive_del drive{self._sticks}")
+            self._eject(self._stick)
             self.last_image = Path(self.stick["image"])
             self.stick = None
+
+    # ---- copies
+
+    def push(self, source: Path, target: str) -> None:
+        """Copy a file or a folder of this computer into the CIC, as `cp -R` does."""
+        source = Path(source).resolve()
+        if not source.exists():
+            raise VMError(f"no such file or folder: {source}")
+        path = self._guest_path(target)
+        with self.reserve(f"push {source.name}"), self._archive() as archive:
+            self._require()
+            name, quoted = source.name, shlex.quote(target)
+            if self._shell.run(f"test -d {quoted}")[1]:
+                path, name = path.parent, path.name
+                if target.endswith("/") or source.is_dir() and not self._shell.run(f"test -e {quoted}")[1]:
+                    raise VMError(f"not a folder: {target}")
+
+            def as_root(member: tarfile.TarInfo) -> tarfile.TarInfo:
+                member.uid = member.gid = 0
+                if os.name == "nt":         # Windows does not know which files are programs
+                    member.mode = 0o777
+                return member
+
+            with tarfile.open(archive, "w", format=tarfile.GNU_FORMAT, dereference=True) as tar:
+                tar.add(source, name, filter=as_root)
+            self._tar("-xm", archive, path)
+
+    def pull(self, source: str, target: Path) -> Path:
+        """Copy a file or a folder of the CIC to this computer. Return where it is."""
+        path, target = self._guest_path(source), Path(target).resolve()
+        if target.is_dir():
+            target /= path.name
+        if not target.parent.is_dir():
+            raise VMError(f"no such folder: {target.parent}")
+        with self.reserve(f"pull {path.name}"), self._archive() as archive:
+            self._require()
+            archive.touch()
+            os.truncate(archive, self._size(source) * 2 + COPY_ROOM)
+            self._tar("-ch", archive, path.parent, path.name)
+            copied = archive.parent / "files" / path.name
+            with tarfile.open(archive) as tar:
+                if os.name == "nt" and (name := unfit_for_windows(tar.getnames())):
+                    raise VMError(f"Windows cannot hold a file of this name here: {name}")
+                tar.extractall(copied.parent, filter="data")
+            if copied.is_dir():
+                shutil.copytree(copied, target, dirs_exist_ok=True)
+            else:
+                shutil.copy2(copied, target)
+        return target
+
+    def _size(self, path: str) -> int:
+        """Bytes used by a file or a folder of the CIC, itself or behind a link."""
+        path = shlex.quote(path)
+        if self._shell.run(f"test -e {path}")[1]:
+            raise VMError(f"no such file or folder on the CIC: {path}")
+        if self._shell.run(f"test -d {path}")[1]:
+            return int(self._guest(f"(set -- $(ls -lL {path}); echo $5)"))
+        return int(self._guest(f"du -sk {path}/.").split()[0]) << 10
+
+    @contextlib.contextmanager
+    def _archive(self):
+        self.rundir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=self.rundir, prefix="copy-") as folder:
+            yield Path(folder, "copy.tar")
+
+    def _tar(self, options: str, archive: Path, folder: PurePosixPath, name: str = "") -> None:
+        """Run the CIC's tar on a USB disk that holds an archive instead of a file system."""
+        before = self._paths(DISKS)
+        stick = self._insert(archive)
+        try:
+            disk = self._new_path(DISKS, before, "the CIC did not find the USB disk")
+            self._guest(f"tar {options} -b 256 -f {disk} -C {shlex.quote(str(folder))} {shlex.quote(name) * bool(name)}"
+                        " && sync", COPY_TIMEOUT)
+        finally:
+            self._eject(stick)
+
+    def _guest(self, command: str, timeout: float = 60) -> str:
+        output, status = self._shell.run(command, timeout)
+        if status:
+            raise VMError(output.strip() or f"{command}: status {status}")
+        return output
+
+    @staticmethod
+    def _guest_path(text: str) -> PurePosixPath:
+        path = PurePosixPath(text)
+        if re.match(r"[A-Za-z]:", text):
+            raise VMError(f"not a path of the CIC: {text} (in Git Bash, start it with //)")
+        if path.name in ("", ".."):
+            raise VMError(f"name a file or a folder of the CIC, not {text!r}")
+        return path
 
     # ---- network
 

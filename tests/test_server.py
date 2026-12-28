@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from cicvm import cli
 from cicvm.paths import Paths
 from cicvm.server import create_app
-from cicvm.vm import FAULTS, VMError
+from cicvm.vm import FAULTS, VM, VMError, unfit_for_windows
 
 LOCAL = "http://127.0.0.1:7785"
 
@@ -52,6 +52,7 @@ def test_errors(http, method, path, body, status):
 def test_a_stopped_vm_refuses_work(app, http):
     app.state.fleet.get("a", create=True)
     for path, body in (("run", {"command": "ls"}), ("input", {"key": "menu"}), ("usb", {"path": "."}),
+                       ("push", {"source": ".", "target": "/tmp"}), ("pull", {"source": "/tmp", "target": "."}),
                        ("snapshots", {"name": "x"}), ("snapshots/x/restore", None)):
         reply = http.post(f"/api/vms/a/{path}", json=body)
         assert (reply.status_code, reply.json()["error"]) == (409, "a is not running"), path
@@ -105,6 +106,7 @@ def test_stream_sends_status(http):
 def test_every_command_parses():
     lines = ["up --cold", "-n two down", "sh ls -l /", "log -f -g Error -l 5", "wait READY --from 0 -t 5",
              "key menu push", "turn -3", "usb plug . --usb0", "usb get a.txt -o b",
+             "push a.txt /tmp", "pull /tmp/a.txt", "pull /tmp/a.txt b",
              "net plug -p 23 -p 8000:80", "net show", "phone plug --to 6000", "phone show",
              "changes", "test --quick", "snap load clean", "snap prune",
              "pause", "resume", "eeprom read 0x100 32", "eeprom arm", "warp on", "activity -a", "ui --tab"]
@@ -121,3 +123,16 @@ def test_known_faults(faults):
 @pytest.mark.parametrize("faults", ["fial", "trunc", "fail_addr 1", "fail drop", "fail; ", "fail\nfail"])
 def test_unknown_faults(faults):
     assert not FAULTS.fullmatch(faults)
+
+
+@pytest.mark.parametrize("path", ["", "/", "..", "/tmp/..", "C:/Program Files/Git/mnt/a"])
+def test_copies_name_a_path_of_the_cic(path):
+    with pytest.raises(VMError):
+        VM._guest_path(path)
+
+
+@pytest.mark.parametrize("names, found", [
+    (["a", "a/b", "a/c"], ""), (["a", "a/b:c"], "a/b:c"), (["a", "a/Readme", "a/README"], "a/README"),
+])
+def test_names_windows_cannot_hold(names, found):
+    assert unfit_for_windows(names) == found

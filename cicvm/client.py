@@ -128,6 +128,14 @@ class Client:
         reply = self._vm("POST", "/run", {"command": command, "timeout": timeout})
         return reply["output"], reply["status"]
 
+    def push(self, source: Path | str, target: str) -> None:
+        """Copy a file or a folder of this computer into the CIC."""
+        self._vm("POST", "/push", {"source": str(Path(source).resolve()), "target": target})
+
+    def pull(self, source: str, target: Path | str = ".") -> Path:
+        """Copy a file or a folder of the CIC to this computer. Return where it is."""
+        return Path(self._vm("POST", "/pull", {"source": source, "target": str(Path(target).resolve())})["path"])
+
     def changes(self) -> dict[str, list]:
         """What differs in the flash, disk and EEPROM from the last snapshot saved or loaded."""
         return self._vm("GET", "/changes")

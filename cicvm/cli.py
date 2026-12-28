@@ -196,6 +196,15 @@ def console(vm: Client, args) -> None:
             print(f"[{status}]")
 
 
+def push(vm: Client, args) -> None:
+    vm.push(args.source, args.target)
+
+
+def pull(vm: Client, args) -> None:
+    path = str(vm.pull(args.source, args.target))
+    emit(args, {"path": path}, path)
+
+
 def log(vm: Client, args) -> None:
     wanted = re.compile(args.grep or "")
     text, offset = vm.log(args.start)
@@ -409,6 +418,12 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("command", nargs=argparse.REMAINDER, help="read from standard input when absent")
     c = add(commands, "console", console, "open the guest's root shell")
     c.add_argument("-t", "--timeout", type=float, default=60, metavar="S", help="limit for each command")
+    c = add(commands, "push", push, "copy a file or a folder into the CIC")
+    c.add_argument("source")
+    c.add_argument("target", help="path in the CIC")
+    c = add(commands, "pull", pull, "copy a file or a folder out of the CIC")
+    c.add_argument("source", help="path in the CIC")
+    c.add_argument("target", nargs="?", default=".")
     add(commands, "changes", changes, "list what changed in the flash, disk and EEPROM since the last snapshot")
     c = add(commands, "log", log, "print the system log")
     c.add_argument("-f", "--follow", action="store_true")

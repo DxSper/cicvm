@@ -14,6 +14,7 @@ The CIC is the computer behind the iDrive screen of BMWs built around 2008 to 20
 - Root shell on the CIC, with exit status, from your own terminal
 - Snapshots of the whole machine: flash, hard disk and EEPROM included
 - USB sticks made from a folder, and files read back from them
+- Files and folders copied to and from the running CIC
 - Display, iDrive controller and system log, live
 - EEPROM write faults, to test code that must survive a power cut
 - Several VMs at once, with a record of what each person or agent did
@@ -23,7 +24,7 @@ The CIC is the computer behind the iDrive screen of BMWs built around 2008 to 20
 You need Windows 10 or later, a 64-bit processor with AVX2, Python 3.11 and two images, `ifs.bin` and `flash.img`. Build the images with [IDEmu](https://github.com/herrbimmer/IDEmu) from software you are entitled to use: it writes them to its `cic` folder. None is distributed here.
 
 ```sh
-pip install https://github.com/DxSper/cicvm/releases/download/v1.5.0/cicvm-1.5.0-py3-none-any.whl
+pip install https://github.com/DxSper/cicvm/releases/download/v1.6.0/cicvm-1.6.0-py3-none-any.whl
 cicvm setup path/to/IDEmu/cic
 ```
 
@@ -58,6 +59,7 @@ The first `up` boots the CIC, which takes a few minutes. Later ones resume from 
 | --- | --- |
 | `up` `down` `pause` `reboot` `ls` | power |
 | `sh` `console` | root shell: one command, or a session |
+| `push` `pull` | copy a file or a folder into the CIC, or out of it |
 | `changes` | what an installer changed in the flash, hard disk and EEPROM |
 | `log` `wait` | system log: read, follow, wait for a line |
 | `shot` `key` `turn` | display and iDrive |
@@ -67,7 +69,7 @@ The first `up` boots the CIC, which takes a few minutes. Later ones resume from 
 | `snap` | save, load, list, remove, prune |
 | `eeprom` | read, write, faults, trace |
 | `warp` `stats` | idle time skip, engine counters |
-| `doctor` `test` | installation check, and a full trial: USB install, network, reboot, restore |
+| `doctor` `test` | installation check, and a full trial: USB install, copies, network, reboot, restore |
 | `activity` `ui` | who did what, interface |
 
 `-n NAME` selects another VM, `--json` prints JSON. `cicvm COMMAND --help` has the details.

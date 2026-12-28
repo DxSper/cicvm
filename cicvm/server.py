@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import shlex
 from pathlib import Path
+from tarfile import TarError
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
@@ -32,7 +33,7 @@ MAX_WAIT = 900
 
 Agent = Annotated[str, Header(alias="X-Agent", max_length=40)]
 ERROR_STATUS = {UnknownVM: 404, VMError: 409, SetupError: 503, ShellError: 502, EngineError: 502,
-                FatError: 422, FileNotFoundError: 404}
+                FatError: 422, FileNotFoundError: 404, OSError: 500, TarError: 500}
 
 
 class Start(BaseModel):
@@ -53,6 +54,16 @@ class Input(BaseModel):
 class Stick(BaseModel):
     path: str
     usb0: bool = False
+
+
+class Push(BaseModel):
+    source: Path = Field(description="file or folder of this computer")
+    target: str = Field(description="path in the CIC")
+
+
+class Pull(BaseModel):
+    source: str = Field(description="file or folder of the CIC")
+    target: Path = Field(description="path on this computer")
 
 
 Port = Annotated[int, Field(ge=0, le=65535)]
@@ -199,6 +210,19 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
             output, code = fleet.get(name).run(body.command, body.timeout)
             event["detail"] = f"status {code}" if code else ""
         return {"output": output, "status": code}
+
+    @app.post("/api/vms/{name}/push", tags=["guest"])
+    def push(name: str, body: Push, agent: Agent = "") -> dict:
+        """Copy a file or a folder of this computer into the CIC."""
+        with do(name, agent, f"push {shlex.quote(str(body.source))} {shlex.quote(body.target)}"):
+            fleet.get(name).push(body.source, body.target)
+        return {}
+
+    @app.post("/api/vms/{name}/pull", tags=["guest"])
+    def pull(name: str, body: Pull, agent: Agent = "") -> dict:
+        """Copy a file or a folder of the CIC to this computer."""
+        with do(name, agent, f"pull {shlex.quote(body.source)} {shlex.quote(str(body.target))}"):
+            return {"path": str(fleet.get(name).pull(body.source, body.target))}
 
     @app.get("/api/vms/{name}/changes", tags=["guest"])
     def changes(name: str, agent: Agent = "") -> dict:
