@@ -4,6 +4,7 @@
  * The DSP itself is not emulated: the device answers the CIC's own driver (dspipc-dm642.so) as the firmware
  * would, and passes the H.264 stream sent to it to the character device "video": pieces of NAL units, each
  * after a 32-bit big-endian word with its length and VIDEO_FIRST and VIDEO_LAST. Zero: playback starts or stops.
+ * Whoever decodes it sends the pictures back: width and height in 32-bit big-endian words, then the UYVY pixels.
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "qemu/osdep.h"
@@ -176,10 +177,15 @@ enum { START = 0xe1, STOP = 0xe2, EVENT = 0xe7 };
 enum { EVENT_PROGRESS = 1, EVENT_STARTED = 4, EVENT_STOPPED = 5 };
 enum { RESET, LOADER, RUNNING };
 
+#define PICTURE_HEAD 8
+#define PICTURE_SIDE 2048
+
 struct CicDsp {
     PCIDevice parent_obj;
     MemoryRegion window, regs;
     CharFrontend video;
+    uint8_t head[PICTURE_HEAD], *incoming;  /* the picture being received */
+    uint32_t received, size;
     struct {
         uint32_t phase, hsr, page, message_id;
         uint32_t low[256];                  /* DSP address 0: boot loader mailbox */
@@ -285,6 +291,91 @@ static void video_out(CicDsp *d, const void *data, uint32_t length, uint32_t pla
     qemu_chr_fe_write_all(&d->video, data, length);
 }
 
+/* ---- decoded pictures, not part of the snapshots */
+
+static struct {
+    uint8_t *pixels;
+    unsigned width, height;
+    uint32_t number;
+    bool playing;
+} picture;
+
+const uint8_t *cic_dsp_picture(unsigned *width, unsigned *height, uint32_t *number)
+{
+    *width = picture.width;
+    *height = picture.height;
+    *number = picture.number;
+    return picture.pixels;
+}
+
+static void picture_set(uint8_t *pixels, unsigned width, unsigned height)
+{
+    g_free(picture.pixels);
+    picture.pixels = pixels;
+    picture.width = width;
+    picture.height = height;
+    picture.number++;
+}
+
+static int picture_room(void *opaque)
+{
+    return 0x10000;
+}
+
+static void picture_receive(void *opaque, const uint8_t *data, int length)
+{
+    CicDsp *d = opaque;
+
+    while (length) {
+        uint32_t some;
+
+        if (d->received < PICTURE_HEAD) {
+            some = MIN(length, PICTURE_HEAD - d->received);
+            memcpy(d->head + d->received, data, some);
+        } else {
+            some = MIN(length, PICTURE_HEAD + d->size - d->received);
+            if (d->incoming) {
+                memcpy(d->incoming + d->received - PICTURE_HEAD, data, some);
+            }
+        }
+        d->received += some;
+        data += some;
+        length -= some;
+        if (d->received == PICTURE_HEAD) {
+            uint32_t width = ldl_be_p(d->head), height = ldl_be_p(d->head + 4);
+            bool valid = width && height && width <= PICTURE_SIDE && height <= PICTURE_SIDE && !(width & 1);
+
+            d->size = valid ? width * height * 2 : 0;
+            d->incoming = valid ? g_malloc(d->size) : NULL;
+        }
+        if (d->received >= PICTURE_HEAD && d->received == PICTURE_HEAD + d->size) {
+            if (d->incoming && picture.playing) {
+                picture_set(d->incoming, ldl_be_p(d->head), ldl_be_p(d->head + 4));
+            } else {
+                g_free(d->incoming);
+            }
+            d->incoming = NULL;
+            d->received = d->size = 0;
+        }
+    }
+}
+
+static void picture_event(void *opaque, QEMUChrEvent event)
+{
+    CicDsp *d = opaque;
+
+    if (event == CHR_EVENT_OPENED || event == CHR_EVENT_CLOSED) {
+        g_clear_pointer(&d->incoming, g_free);
+        d->received = d->size = 0;
+    }
+}
+
+static void picture_play(bool playing)
+{
+    picture.playing = playing;
+    picture_set(NULL, 0, 0);
+}
+
 static void dsp_command(CicDsp *d, const uint32_t *m)
 {
     uint32_t what = m[5] >> 16;
@@ -295,9 +386,11 @@ static void dsp_command(CicDsp *d, const uint32_t *m)
         d->s.part = FORMAT;
         d->s.need = d->s.have = 0;
         d->s.is_video = d->s.is_avc = false;
+        picture_play(true);
         video_out(d, NULL, 0, 0);
         player_event(d, EVENT_STARTED, 0);
     } else if (what == STOP) {
+        picture_play(false);
         video_out(d, NULL, 0, 0);
         player_event(d, EVENT_STOPPED, 0);
     }
@@ -465,6 +558,7 @@ static void dsp_reset(DeviceState *dev)
     CicDsp *d = CIC_DSP(dev);
 
     memset(&d->s, 0, sizeof(d->s));
+    picture_play(false);
     dsp_irq(d);
 }
 
@@ -569,6 +663,10 @@ static void dsp_snap(CicSnapIO *io, void *opaque)
 {
     CicDsp *d = opaque;
     CIC_SNAP(io, d->s);
+    CIC_SNAP(io, picture.playing);
+    if (cic_snap_loading(io)) {
+        picture_set(NULL, 0, 0);
+    }
 }
 
 static void dsp_realize(PCIDevice *pci, Error **errp)
@@ -578,6 +676,9 @@ static void dsp_realize(PCIDevice *pci, Error **errp)
 
     if (video && !qemu_chr_fe_init(&d->video, video, errp)) {
         return;
+    }
+    if (video) {
+        qemu_chr_fe_set_handlers(&d->video, picture_room, picture_receive, picture_event, NULL, d, NULL, true);
     }
     memory_region_init_io(&d->window, OBJECT(d), &window_ops, d, "dsp-memory", WINDOW_SIZE);
     memory_region_init_io(&d->regs, OBJECT(d), &regs_ops, d, "dsp-regs", 0x800000);

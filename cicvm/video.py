@@ -1,4 +1,4 @@
-"""The H.264 stream that the CIC sends to its video decoder, a DM642 chip."""
+"""The H.264 stream that the CIC sends to its video decoder, a DM642 chip, and the pictures that come out of it."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ import queue
 import socket
 import struct
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+
+import av
 
 from .engine import connect
 
@@ -56,6 +58,63 @@ class Viewer:
         self._video.leave(self)
 
 
+class Decoder(threading.Thread):
+    """Makes the pictures for the display of the CIC. Each picture is expected in one NAL unit."""
+
+    def __init__(self, show: Callable[[bytes], None]):
+        super().__init__(daemon=True, name="video decoder")
+        self._show = show
+        self._queue: queue.Queue[bytes | None] = queue.Queue()
+        self._closed = False
+        self.start()
+
+    def put(self, unit: bytes) -> None:
+        self._queue.put(unit)
+
+    def restart(self) -> None:
+        self._queue.put(b"")
+
+    def close(self) -> None:
+        self._closed = True
+        self._queue.put(None)
+
+    def run(self) -> None:
+        parameters, context = b"", None
+        while (unit := self._queue.get()) is not None and not self._closed:
+            kind = unit[len(START_CODE)] & 31 if unit else 0
+            if not unit:
+                context = None
+            elif kind == SEQUENCE:
+                parameters = unit
+            elif kind == PARAMETERS:
+                parameters += unit
+            elif kind == KEY_PICTURE or context:
+                context = context or self._context()
+                try:
+                    frames = context.decode(av.Packet(parameters + unit if kind == KEY_PICTURE else unit))
+                except av.FFmpegError:
+                    context = None
+                    continue
+                if frames and self._queue.empty():      # else a newer picture is on its way
+                    self._show(self._picture(frames[-1]))
+
+    @staticmethod
+    def _context() -> av.CodecContext:
+        context = av.CodecContext.create("h264", "r")
+        context.flags |= av.codec.context.Flags.low_delay
+        context.thread_count = 1
+        return context
+
+    @staticmethod
+    def _picture(frame: av.VideoFrame) -> bytes:
+        width = frame.width & ~1
+        plane = frame.reformat(width=width, format="uyvy422").planes[0]
+        pixels, size = memoryview(plane), width * 2
+        if plane.line_size != size:
+            pixels = b"".join(pixels[y * plane.line_size:][:size] for y in range(frame.height))
+        return struct.pack(">II", width, frame.height) + bytes(pixels[:size * frame.height])
+
+
 class Video(threading.Thread):
     def __init__(self, port: int):
         super().__init__(daemon=True, name="video")
@@ -68,6 +127,8 @@ class Video(threading.Thread):
         self._size = 0
         self._decodable = False
         self._count = 0
+        self._socket: socket.socket | None = None
+        self._decoder = Decoder(self._show)
         self.start()
 
     def status(self) -> dict | None:
@@ -89,9 +150,11 @@ class Video(threading.Thread):
             if self._count:
                 self._send(None)
             self._pictures, self._decodable, self._count = [], False, 0
+        self._decoder.restart()
 
     def close(self) -> None:
         self._closed.set()
+        self._decoder.close()
         with self._lock:
             self._send(None)
 
@@ -103,6 +166,7 @@ class Video(threading.Thread):
     def _receive(self) -> None:
         with connect(self._port) as s:
             s.settimeout(0.5)
+            self._socket = s
             unit = None
             while True:
                 word, = struct.unpack(">I", self._read(s, 4))
@@ -129,9 +193,17 @@ class Video(threading.Thread):
                 data += some
         return bytes(data)
 
+    def _show(self, picture: bytes) -> None:
+        rest = memoryview(picture)
+        with contextlib.suppress(OSError):
+            while rest and not self._closed.is_set():
+                with contextlib.suppress(TimeoutError):
+                    rest = rest[self._socket.send(rest):]
+
     def _add(self, unit: bytes) -> None:
         kind, starts_picture = unit[0] & 31, len(unit) > 1 and unit[1] & 0x80
         data = START_CODE + unit
+        self._decoder.put(data)
         with self._lock:
             if kind == SEQUENCE:
                 self._parameters = [data]

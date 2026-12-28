@@ -143,7 +143,7 @@ Without `--to`, the server is `127.0.0.1:5277`: the head unit server of Android 
 
 ## Video decoder
 
-The CIC has a DM642 chip that decodes video, for DVDs and Android Auto. The engine plays its part for the driver of the CIC, which starts it as usual (`/dev/dspipc/dm642.0`), but decodes nothing: it hands over the H.264 stream.
+The CIC has a DM642 chip that decodes video, for DVDs and Android Auto. The engine plays its part for the driver of the CIC, which starts it as usual (`/dev/dspipc/dm642.0`), and hands over the H.264 stream. cicvm decodes it and gives the pictures back, so they reach the display the way they do in the car.
 
 ```console
 $ cicvm video drive.h264
@@ -152,8 +152,24 @@ drive.h264
 
 - `video` waits for the first picture (`-t`, 60 s), then records until the program stops the playback or Ctrl+C. The file opens in ffmpeg or VLC.
 - A recording that starts in the middle of a playback goes back to the last key picture, so it always decodes.
-- The Video panel of the interface shows the same stream live. `cicvm shot` does not include it.
+- The Video panel of the interface shows the same stream live, whether or not the CIC displays it.
+- The CIC displays it once `dev-videoctrl` runs with the DSP as its source and the layer manager shows the video layer, displayable 28. `cicvm shot` then includes it. Nothing starts `dev-videoctrl` in an idle CIC.
+- A picture must be one NAL unit: streams that cut pictures into several slices are not supported.
 - Each buffer is taken at once: the timing of the real chip, its audio and its MPEG-2 decoder are not reproduced.
+
+To show it from a program of yours:
+
+1. Start `/usr/bin/dev-videoctrl -v -c /etc/videoctrl-L6.cfg`.
+2. Send these `devctl` commands to `/dev/videoctrl`. Input 1 is the capture unit, and its source 1 the DSP.
+
+   | Command | Content, 32-bit integers | |
+   | --- | --- | --- |
+   | `0x80080501` | 1, 1 | source |
+   | `0x80140509` | 1, 0, 0, 799, 479 | input viewport |
+   | `0x8008050b` | 1, 1 | capture on |
+   | `0x80040507` | 0 | apply the commands above |
+
+3. Call `lmgrShowDisplayables({28}, 1, 0)` of the layer manager's client library, after `lmgrComponentConnect()`. Show 256 to get the menu back.
 
 ## EEPROM faults
 

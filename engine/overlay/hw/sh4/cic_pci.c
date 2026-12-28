@@ -737,6 +737,9 @@ static uint64_t carmine_read(void *o, hwaddr a, unsigned size)
 {
     CicPciMem *s = o;
     uint32_t v = s->regs[a >> 2];
+    if (a - CIC_I2C_BASE < CIC_I2C_SIZE) {
+        return cic_i2c_read(a - CIC_I2C_BASE);
+    }
     if ((a & ~3ULL) == 0x30000c) {
         v &= ~0xfu;                       /* DDR controller: command bits self-clear on completion */
     }
@@ -791,6 +794,10 @@ static void carmine_cmd_word(CicPciMem *s, uint32_t w)
 static void carmine_write(void *o, hwaddr a, uint64_t v, unsigned size)
 {
     CicPciMem *s = o;
+    if (a - CIC_I2C_BASE < CIC_I2C_SIZE) {
+        cic_i2c_write(a - CIC_I2C_BASE, v);
+        return;
+    }
     if (a == 0x28400 && size == 4) {
         carmine_cmd_word(s, v);
     }
@@ -823,16 +830,74 @@ static const MemoryRegionOps carmine_ops = {
 
 /*
  * Video output: composition of the display 0 layers (registers at 0x100000, MB86297 "Carmine" layout): L0 (bottom) ... L5
- * (top) over black. Layer enabled = bit 31 of Ln_EXT_MODE (0x110 + 0x10*n); Ln_MODE_W_H: bits 16..27 = line width in
+ * (top) over black. Layer enabled = its bit in DCM1 (0x100) and bit 31 of Ln_EXT_MODE (0x110 + 0x10*n); Ln_MODE_W_H: bits 16..27 = line width in
  * 64-byte units, bits 0..11 = height-1; Ln_ORG_ADR = address in VRAM. 32-bit pixel R<<24|G<<16|B<<8|A with
  * non-premultiplied per-pixel alpha. The composed image is kept in cfb[] (0xffRRGGBB) and goes to the QEMU window and/or
  * IDEmu's frame file (CIC_FRAME=path: 32-byte header 'IDFR', seq, width, height + RGB, the frame.rgb format of the
  * other environments).
+ * L1 is the video layer: 16-bit YCbCr (UYVY) from VRAM or, in capture mode, what the capture unit takes from the DSP.
  */
 #define CFB_W 1280
 #define CFB_H 480
 static uint32_t cfb[CFB_W * CFB_H];
 static uint32_t cfb_seq;
+
+#define DCM1_L1_ENABLE  (1u << 17)          /* L0 is bit 16, and so on */
+#define L1M_16BIT       (1u << 31)
+#define L1M_YCBCR       (1u << 30)
+#define L1M_CAPTURE     (1u << 29)
+#define VCM_ENABLE      (1u << 31)
+#define INPUT_DSP       (1u << 12)
+
+typedef struct {
+    const uint8_t *pixels;
+    unsigned width, height, stride;         /* of the source */
+    unsigned x, y, w, h;                    /* on the display */
+    uint32_t address;                       /* in VRAM, 0 for the DSP's picture */
+    uint32_t number;
+} VideoLayer;
+
+static VideoLayer carmine_video_layer(CicPciMem *s)
+{
+    uint32_t mode = s->regs[0x100030 / 4], place = s->regs[0x100124 / 4], size = s->regs[0x100128 / 4];
+    VideoLayer l = { .x = place & 0xfff, .y = (place >> 16) & 0xfff, .w = size & 0xfff, .h = ((size >> 16) & 0xfff) + 1 };
+
+    if (!(s->regs[0x100100 / 4] & DCM1_L1_ENABLE) || !l.w) {
+        return (VideoLayer) { 0 };
+    }
+    if (mode & L1M_CAPTURE) {
+        if ((s->regs[0x200000 / 4] & VCM_ENABLE) && (s->regs[0x181ff8 / 4] & INPUT_DSP)) {
+            l.pixels = cic_dsp_picture(&l.width, &l.height, &l.number);
+            l.stride = l.width * 2;
+        }
+    } else if ((mode & L1M_16BIT) && (mode & L1M_YCBCR)) {
+        l.address = s->regs[0x100034 / 4];
+        l.stride = ((mode >> 16) & 0xff) * 64;
+        l.width = l.w;
+        l.height = l.h;
+        if (l.address && l.width * 2 <= l.stride && l.address + (uint64_t)l.stride * l.height <= 0x8000000) {
+            l.pixels = s->vram + l.address;
+        }
+    }
+    return l.pixels ? l : (VideoLayer) { 0 };
+}
+
+static void carmine_draw_video(const VideoLayer *l)
+{
+    for (unsigned y = 0; y < l->h && l->y + y < CFB_H; y++) {
+        const uint8_t *line = l->pixels + (size_t)(y * l->height / l->h) * l->stride;
+        uint32_t *to = cfb + (size_t)(l->y + y) * CFB_W + l->x;
+
+        for (unsigned x = 0; x < l->w && l->x + x < CFB_W; x++) {
+            unsigned at = x * l->width / l->w;
+            const uint8_t *pair = line + (at & ~1u) * 2;
+            int luma = 298 * (pair[1 + (at & 1) * 2] - 16) + 128, cb = pair[0] - 128, cr = pair[2] - 128;
+            int r = (luma + 409 * cr) >> 8, g = (luma - 100 * cb - 208 * cr) >> 8, b = (luma + 516 * cb) >> 8;
+
+            to[x] = 0xff000000 | MIN(MAX(r, 0), 255) << 16 | MIN(MAX(g, 0), 255) << 8 | MIN(MAX(b, 0), 255);
+        }
+    }
+}
 
 static void carmine_compose(CicPciMem *s)
 {
@@ -844,9 +909,16 @@ static void carmine_compose(CicPciMem *s)
     uint32_t cfg[18];
     bool dirty = false;
     for (int n = 0; n < 6; n++) {
-        cfg[n * 3] = s->regs[(0x100110 + 0x10 * n) >> 2];
+        bool enabled = s->regs[0x100100 / 4] & (1u << (16 + n));
+        cfg[n * 3] = enabled ? s->regs[(0x100110 + 0x10 * n) >> 2] : 0;
         cfg[n * 3 + 1] = s->regs[(0x100000 + mode_reg[n]) >> 2];
         cfg[n * 3 + 2] = s->regs[(0x100000 + org_reg[n]) >> 2];
+    }
+    static VideoLayer last_video;
+    VideoLayer video = carmine_video_layer(s);
+    if (memcmp(&video, &last_video, sizeof(video)) != 0) {
+        last_video = video;
+        dirty = true;
     }
     if (memcmp(cfg, last_cfg, sizeof(cfg)) != 0) {
         memcpy(last_cfg, cfg, sizeof(cfg));
@@ -863,6 +935,13 @@ static void carmine_compose(CicPciMem *s)
                 g_free(snap);
             }
         }
+        if (video.address) {
+            hwaddr length = (hwaddr)video.stride * video.height;
+            DirtyBitmapSnapshot *snap = memory_region_snapshot_and_clear_dirty(&s->bar1, video.address, length,
+                                                                               DIRTY_MEMORY_VGA);
+            dirty |= memory_region_snapshot_get_dirty(&s->bar1, snap, video.address, length);
+            g_free(snap);
+        }
     } else {
         dirty = true;
     }
@@ -874,6 +953,12 @@ static void carmine_compose(CicPciMem *s)
         uint32_t ext = cfg[n * 3], mode = cfg[n * 3 + 1], base = cfg[n * 3 + 2];
         uint32_t lstride = ((mode >> 16) & 0xfff) * 64;
         int lh = (mode & 0xfff) + 1;
+        if (n == 1) {
+            if (video.pixels) {
+                carmine_draw_video(&video);
+            }
+            continue;
+        }
         if (!(ext & 0x80000000) || !lstride || !base) {
             continue;
         }
@@ -1069,6 +1154,7 @@ static void carmine_realize(PCIDevice *d, Error **errp)
 {
     CicPciMem *s = CIC_PCIMEM(d);
     cic_snap_register(carmine_snap, s);
+    cic_i2c_init();
     carmine_vsync_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, carmine_vsync_tick, s);
     timer_mod(carmine_vsync_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / 60);
     s->regs = g_malloc0(0x1000000);

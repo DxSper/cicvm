@@ -42,11 +42,14 @@ The disk is an ATA drive behind the FPGA, in `cic_ata.c`. Its contents are memor
 
 ## Video decoder
 
-`cic_dsp.c` stands in for the DM642, a signal processor on the PCI bus. The CIC's driver loads the real firmware into it, but nothing executes that firmware: the device answers the loader and the message queues as it would, and takes the H.264 out of the stream channel. The driver copies with the DMA controller of the SH7785, which is in the same file. `cicvm video` reads the result ([how to use it](agents.md#video-decoder)).
+`cic_dsp.c` stands in for the DM642, a signal processor on the PCI bus. The CIC's driver loads the real firmware into it, but nothing executes that firmware: the device answers the loader and the message queues as it would, and takes the H.264 out of the stream channel. cicvm decodes it with PyAV and sends the pictures back. The driver copies with the DMA controller of the SH7785, which is in the same file. `cicvm video` reads the result ([how to use it](agents.md#video-decoder)).
+
+The CIC shows these pictures through the capture unit of its graphics chip and layer L1. `dev-videoctrl` sets both up, but gives up when it does not find the ADV7180 that digitizes the analogue inputs: `cic_i2c.c` has one, without any signal. Layer L1 can also show YCbCr pictures that a program writes to the video memory.
 
 ## Known limits
 
-- The picture of the video decoder is not decoded, so the CIC's display never shows it.
+- The capture unit always takes the whole picture: the input viewport of `dev-videoctrl` is ignored.
+- The analogue video inputs have no signal, so there is no TV or camera picture.
 - There is no DVD drive.
 - When the computer is too slow, QEMU merges timer ticks and the guest's clock falls behind.
 - VMs run at a low priority, to leave the computer usable. When other programs take all of the processor, a command can wait for tens of seconds.

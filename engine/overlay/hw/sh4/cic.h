@@ -15,4 +15,12 @@ void cic_dmac_init(qemu_irq *irq);      /* one per channel */
 void cic_ata_init(MemoryRegion *sysmem, qemu_irq irq);
 uint32_t cic_ata_read(unsigned reg);
 void cic_ata_write(unsigned reg, uint32_t v);
+/* The picture that leaves the DSP: UYVY without padding, NULL when it plays nothing. The number changes with it. */
+const uint8_t *cic_dsp_picture(unsigned *width, unsigned *height, uint32_t *number);
+/* I2C master of the Carmine */
+#define CIC_I2C_BASE 0x500000
+#define CIC_I2C_SIZE 0x14
+void cic_i2c_init(void);
+uint32_t cic_i2c_read(unsigned reg);
+void cic_i2c_write(unsigned reg, uint32_t v);
 #endif

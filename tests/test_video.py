@@ -1,8 +1,11 @@
 import socket
 import struct
 import time
+from fractions import Fraction
 
+import av
 import pytest
+from PIL import Image
 
 from cicvm.video import FIRST, LAST, START_CODE, Video
 
@@ -91,3 +94,45 @@ def test_the_end_of_the_engine_closes_the_viewers(played):
     engine.close()
     assert read(viewer) == [SPS, PPS, KEY]
     assert viewer.closed and video.status() is None
+
+
+def h264(count, size=(64, 48)):
+    """The NAL units of a stream made by a real encoder, one per picture."""
+    encoder = av.CodecContext.create("libx264", "w")
+    encoder.width, encoder.height, encoder.pix_fmt, encoder.time_base = *size, "yuv420p", Fraction(1, 25)
+    encoder.options = {"tune": "zerolatency", "x264-params": "slices=1:sliced-threads=0:repeat-headers=1:annexb=1"}
+    stream = b""
+    for n in range(count):
+        frame = av.VideoFrame.from_image(Image.new("RGB", size, (200, 30 + n, 40)))
+        frame.pts = n
+        stream += b"".join(bytes(packet) for packet in encoder.encode(frame))
+    units = stream.replace(START_CODE, START_CODE[1:]).split(START_CODE[1:])[1:]
+    return [unit for unit in units if unit[0] & 31 != 6]
+
+
+def receive(engine, size):
+    data = b""
+    while len(data) < size:
+        data += engine.recv(size - len(data))
+    return data
+
+
+def test_the_engine_gets_the_decoded_pictures(played):
+    _, engine = played
+    engine.settimeout(5)
+    for unit in h264(3):
+        engine.sendall(packet(unit))
+    width, height = struct.unpack(">II", receive(engine, 8))
+    assert (width, height) == (64, 48)
+    pixels = receive(engine, width * height * 2)
+    blue, luma, red = pixels[0], pixels[1], pixels[2]
+    assert red > 180 and blue < 128 and 60 < luma < 120
+
+
+def test_a_broken_picture_does_not_stop_the_next_ones(played):
+    _, engine = played
+    engine.settimeout(5)
+    units = h264(2)
+    for unit in [*units[:2], b"\x65\x88" + b"\xff" * 40, *units]:
+        engine.sendall(packet(unit))
+    assert struct.unpack(">II", receive(engine, 8)) == (64, 48)
