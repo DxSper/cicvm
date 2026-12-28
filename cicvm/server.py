@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Header, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -23,7 +23,7 @@ from .guest import CommandTimeout, ShellError
 from .knob import KEYS
 from .paths import PACKAGE, Paths, SetupError
 from .phone import ANDROID_AUTO
-from .vm import VMError
+from .vm import VM, VMError
 
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 FRAME_INTERVAL = 1 / 15
@@ -257,6 +257,16 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
             raise VMError("nothing on the display yet")
         return Response(image, media_type="image/png")
 
+    @app.get("/api/vms/{name}/video", tags=["guest"])
+    def video(name: str, timeout: Annotated[float, Query(gt=0, le=MAX_WAIT)] = 60) -> StreamingResponse:
+        """What the CIC sends to its video decoder, as an H.264 stream, until it stops playing."""
+        viewer = fleet.get(name).watch_video()
+        first = viewer.next(timeout)
+        if first is None:
+            viewer.close()
+            raise VMError("the CIC plays no video")
+        return StreamingResponse(viewer.units(first), media_type="video/h264")
+
     @app.post("/api/vms/{name}/input", tags=["guest"])
     def send_input(name: str, body: Input, agent: Agent = "") -> dict:
         """Turn the iDrive knob, then press a key."""
@@ -398,12 +408,37 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
         with contextlib.suppress(WebSocketDisconnect, RuntimeError):
             await _stream(socket, fleet, vm)
 
+    @app.websocket("/api/video")
+    async def watch(socket: WebSocket, vm: str = "default"):
+        """One binary message for each H.264 NAL unit. Closed when the CIC stops playing."""
+        if not request_allowed(socket.headers):
+            await socket.close(1008)
+            return
+        await socket.accept()
+        with contextlib.suppress(UnknownVM, VMError, WebSocketDisconnect, RuntimeError):
+            await _watch(socket, fleet.get(vm))
+
     @app.get("/", include_in_schema=False)
     def page() -> FileResponse:
         return FileResponse(PACKAGE / "web" / "index.html")
 
     app.mount("/web", StaticFiles(directory=PACKAGE / "web"), name="web")
     return app
+
+
+async def _watch(socket: WebSocket, vm: VM) -> None:
+    viewer = vm.watch_video()
+    goodbye = asyncio.create_task(socket.receive())
+    try:
+        while not viewer.closed and not goodbye.done():
+            unit = await asyncio.to_thread(viewer.next, STATUS_INTERVAL)
+            if unit:
+                await socket.send_bytes(unit)
+        if not goodbye.done():
+            await socket.close()
+    finally:
+        goodbye.cancel()
+        viewer.close()
 
 
 async def _stream(socket: WebSocket, fleet: Fleet, name: str) -> None:

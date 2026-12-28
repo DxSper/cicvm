@@ -126,7 +126,7 @@ class Engine:
                  steady: bool = False, flash: Path | None = None,
                  disk_image: Path | None = None):
         self._output = rundir / "engine.log"
-        monitor, self.gps_port, self.shell_port = free_ports(3)
+        monitor, self.gps_port, self.shell_port, self.video_port = free_ports(4)
         serial = "socket,id={id},host=127.0.0.1,port={port},server=on,wait=off"
         command = [
             str(paths.engine), "-M", "cic", "-m", str(RAM_MB), "-display", "none",
@@ -135,6 +135,7 @@ class Engine:
             "-chardev", serial.format(id="gps", port=self.gps_port), "-serial", "chardev:gps",
             "-chardev", serial.format(id="shell", port=self.shell_port), "-serial", "chardev:shell",
             "-serial", f"file:{(rundir / LOG).as_posix()}",
+            "-chardev", serial.format(id="video", port=self.video_port),
             "-drive", f"if=pflash,format=raw,file={_quote(flash or paths.flash)}",
             "-device", f"loader,file={_quote(paths.ifs)},addr={IFS_ADDRESS:#x},force-raw=on",
             "-device", f"loader,addr={ENTRY_POINT:#x},cpu-num=0",

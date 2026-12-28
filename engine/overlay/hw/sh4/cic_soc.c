@@ -32,6 +32,9 @@ enum {
     PCIB,                   /* Carmine interrupt (PCI INTA of slot 5): QNX irq 2 = IRL 2 = INTEVT 0x240 */
     PCIA,                   /* FPGA interrupt (PCI INTA): QNX irq 10 (kernel vector 106) = IRL 10 = INTEVT 0x340 */
     USB_PCI,                /* USB host controller interrupt (PCI slot 2): QNX irq 4 = IRL 4 = INTEVT 0x280 (pci.cfg: setirq -s 2 -i 4) */
+    DSP,                    /* video decoder (PCI slot 3): QNX irq 0 = IRL 0 = INTEVT 0x200 */
+    DMAC0, DMAC1,           /* groups of six channels */
+    DMINT0, DMINT1, DMINT2, DMINT3, DMINT4, DMINT5, DMINT6, DMINT7, DMINT8, DMINT9, DMINT10, DMINT11,
     IDE,                    /* disk drives behind the FPGA: QNX irq 12 = IRL 12 = INTEVT 0x380 */
     NR_SOURCES,
 };
@@ -40,6 +43,7 @@ enum {
 #define CARMINE_IRL 2
 #define USB_IRL 4
 #define IDE_IRL 12
+#define DSP_IRL 0
 
 static struct intc_vect vectors[] = {
     INTC_VECT(WDT, 0x560),
@@ -49,23 +53,31 @@ static struct intc_vect vectors[] = {
     INTC_VECT(SCIF0_BRI, 0x740), INTC_VECT(SCIF0_TXI, 0x760),
     INTC_VECT(SCIF1_ERI, 0x780), INTC_VECT(SCIF1_RXI, 0x7a0),
     INTC_VECT(SCIF1_BRI, 0x7c0), INTC_VECT(SCIF1_TXI, 0x7e0),
+    INTC_VECT(DMINT0, 0x620), INTC_VECT(DMINT1, 0x640), INTC_VECT(DMINT2, 0x660),
+    INTC_VECT(DMINT3, 0x680), INTC_VECT(DMINT4, 0x6a0), INTC_VECT(DMINT5, 0x6c0),
+    INTC_VECT(DMINT6, 0x880), INTC_VECT(DMINT7, 0x8a0), INTC_VECT(DMINT8, 0x8c0),
+    INTC_VECT(DMINT9, 0x8e0), INTC_VECT(DMINT10, 0x900), INTC_VECT(DMINT11, 0x920),
     INTC_VECT(SCIF2, 0x980), INTC_VECT(SCIF3, 0x9a0),
     INTC_VECT(PCIB, 0x200 + CARMINE_IRL * 0x20),
     INTC_VECT(PCIA, 0x200 + FPGA_IRL * 0x20),     /* IRL n = INTEVT 0x200 + n*0x20 (QNX id callout) */
     INTC_VECT(IDE, 0x200 + IDE_IRL * 0x20),
+    INTC_VECT(DSP, 0x200 + DSP_IRL * 0x20),
     INTC_VECT(USB_PCI, 0x200 + USB_IRL * 0x20),   /* USB host (slot 2) = IRL 4 = INTEVT 0x280 */
 };
 
 static struct intc_group groups[] = {
     INTC_GROUP(SCIF0, SCIF0_ERI, SCIF0_RXI, SCIF0_BRI, SCIF0_TXI),
     INTC_GROUP(SCIF1, SCIF1_ERI, SCIF1_RXI, SCIF1_BRI, SCIF1_TXI),
+    INTC_GROUP(DMAC0, DMINT0, DMINT1, DMINT2, DMINT3, DMINT4, DMINT5),
+    INTC_GROUP(DMAC1, DMINT6, DMINT7, DMINT8, DMINT9, DMINT10, DMINT11),
 };
 
 static struct intc_prio_reg prio_registers[] = {
     { 0xffd40000, 0, 32, 8, { TMU0, TMU1, TMU2_TUNI, TMU2_TICPI } },       /* INT2PRI0 */
     { 0xffd40008, 0, 32, 8, { SCIF0, SCIF1, SCIF2, SCIF3 } },              /* INT2PRI2 */
     { 0xffd4000c, 0, 32, 8, { 0, 0, WDT, 0 } },                            /* INT2PRI3 */
-    { 0xffd40100, 0, 32, 8, { PCIA, PCIB, USB_PCI, 0 } },                  /* not a real register: it declares the sources, enabled in cic_init */
+    { 0xffd40010, 0, 32, 8, { 0, DMAC0, DMAC1, 0 } },                      /* INT2PRI4 */
+    { 0xffd40100, 0, 32, 8, { PCIA, PCIB, USB_PCI, DSP } },                  /* not a real register: it declares the sources, enabled in cic_init */
 };
 
 static struct intc_desc intc;
@@ -76,8 +88,8 @@ static struct intc_desc intc;
  * be > 0x0f000000 for the callout to accept the event.
  */
 static uint32_t irl_mask = 0xffffffff;
-static const int pci_irl[] = { FPGA_IRL, CARMINE_IRL, USB_IRL, IDE_IRL };
-static const int pci_src[] = { PCIA, PCIB, USB_PCI, IDE };
+static const int pci_irl[] = { FPGA_IRL, CARMINE_IRL, USB_IRL, IDE_IRL, DSP_IRL };
+static const int pci_src[] = { PCIA, PCIB, USB_PCI, IDE, DSP };
 static bool pci_line[ARRAY_SIZE(pci_irl)];
 
 static void fpga_update(void)
@@ -186,9 +198,11 @@ void cic_soc_init(MemoryRegion *sysmem, SuperHCPU *cpu, MachineState *machine)
             sh_intc_toggle_source(&intc.sources[PCIA], 1, 0);
             sh_intc_toggle_source(&intc.sources[PCIB], 1, 0);
             sh_intc_toggle_source(&intc.sources[USB_PCI], 1, 0);
+            sh_intc_toggle_source(&intc.sources[DSP], 1, 0);
         }
     }
     cic_pci_init(rootmem, qemu_allocate_irq(fpga_irq_set, NULL, 0), qemu_allocate_irq(fpga_irq_set, NULL, 1),
-                 qemu_allocate_irq(fpga_irq_set, NULL, 2));
+                 qemu_allocate_irq(fpga_irq_set, NULL, 2), qemu_allocate_irq(fpga_irq_set, NULL, 4));
+    cic_dmac_init(&intc.irqs[DMINT0]);
     cic_ata_init(rootmem, qemu_allocate_irq(fpga_irq_set, NULL, 3));
 }

@@ -17,6 +17,7 @@ The CIC is the computer behind the iDrive screen of BMWs built around 2008 to 20
 - Files and folders copied to and from the running CIC
 - Display, iDrive controller and system log, live
 - EEPROM write faults, to test code that must survive a power cut
+- The H.264 video that programs send to the CIC's decoder chip, live or recorded
 - Several VMs at once, with a record of what each person or agent did
 
 ## Install
@@ -24,7 +25,7 @@ The CIC is the computer behind the iDrive screen of BMWs built around 2008 to 20
 You need Windows 10 or later, a 64-bit processor with AVX2, Python 3.11 and two images, `ifs.bin` and `flash.img`. Build the images with [IDEmu](https://github.com/herrbimmer/IDEmu) from software you are entitled to use: it writes them to its `cic` folder. None is distributed here.
 
 ```sh
-pip install https://github.com/DxSper/cicvm/releases/download/v1.6.0/cicvm-1.6.0-py3-none-any.whl
+pip install https://github.com/DxSper/cicvm/releases/download/v1.7.0/cicvm-1.7.0-py3-none-any.whl
 cicvm setup path/to/IDEmu/cic
 ```
 
@@ -63,6 +64,7 @@ The first `up` boots the CIC, which takes a few minutes. Later ones resume from 
 | `changes` | what an installer changed in the flash, hard disk and EEPROM |
 | `log` `wait` | system log: read, follow, wait for a line |
 | `shot` `key` `turn` | display and iDrive |
+| `video` | record what the CIC sends to its video decoder |
 | `usb` | plug, unplug, list and get files |
 | `net` | network adapter: plug, open ports, unplug |
 | `phone` | simulated Android phone, for Android Auto |
@@ -79,7 +81,7 @@ The first `up` boots the CIC, which takes a few minutes. Later ones resume from 
 `cicvm ui` opens it in the browser. It shows the same VMs as the terminal, so you can follow what a script does while it runs.
 
 - The display takes the mouse wheel, Page Up and Page Down to turn, the arrow keys, Enter, Escape, `M` for the menu and `O` for options. The knob on the right does the same.
-- Log, Terminal and Activity open from the bar under the display. Network, Android phone, Snapshots and Engine unfold on the right.
+- Log, Terminal, Activity and Video open from the bar under the display. Network, Android phone, Snapshots and Engine unfold on the right.
 - CPU is the average over the last minute. 100% is one processor core. An idle CIC still works a good part of the time: pause a VM you do not use, and it resumes at the next command.
 
 ![What an agent did on a VM](docs/images/activity.png)

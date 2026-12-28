@@ -14,6 +14,7 @@ The engine is QEMU 11.1.2 for SH-4 with a CIC board. `engine/overlay` holds new 
 | `0008-ocbp-translation` | `ocbp` translates its address, which the QNX kernel relies on |
 | `0009-usb-devices` | build of the USB Ethernet adapter and of the Android phone |
 | `0010-windows-socket-close` | on Windows, closing a connection really closes it |
+| `0011-fpu-disabled` | `fschg`, `frchg` and `fpchg` respect a disabled FPU, or they change the registers of another thread |
 
 ## What makes it fast
 
@@ -39,8 +40,13 @@ The last job of a start, `check_metrics.sh`, writes to the terminal of the root 
 
 The disk is an ATA drive behind the FPGA, in `cic_ata.c`. Its contents are memory of the VM, at an address the CIC does not use, so snapshots restore it like the rest. It transfers without DMA. cicvm makes the partitions and their empty QNX6 file systems itself (`cicvm/disk.py`).
 
+## Video decoder
+
+`cic_dsp.c` stands in for the DM642, a signal processor on the PCI bus. The CIC's driver loads the real firmware into it, but nothing executes that firmware: the device answers the loader and the message queues as it would, and takes the H.264 out of the stream channel. The driver copies with the DMA controller of the SH7785, which is in the same file. `cicvm video` reads the result ([how to use it](agents.md#video-decoder)).
+
 ## Known limits
 
+- The picture of the video decoder is not decoded, so the CIC's display never shows it.
 - There is no DVD drive.
 - When the computer is too slow, QEMU merges timer ticks and the guest's clock falls behind.
 - VMs run at a low priority, to leave the computer usable. When other programs take all of the processor, a command can wait for tens of seconds.

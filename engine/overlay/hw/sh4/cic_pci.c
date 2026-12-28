@@ -34,6 +34,9 @@
 #include "qobject/qdict.h"
 #include "hw/sh4/cic_snap.h"
 
+/* Slots 3, 4 and 6 share IRL 0 in pci.cfg; which one holds the DSP makes no difference to its driver. */
+enum { SLOT_FPGA = 1, SLOT_USB = 2, SLOT_DSP = 3, SLOT_CARMINE = 5 };
+
 #define TYPE_CIC_PCIC "cic-pcic"
 OBJECT_DECLARE_SIMPLE_TYPE(CicPcic, CIC_PCIC)
 
@@ -94,7 +97,12 @@ static const MemoryRegionOps pcic_ops = {
     .valid = { .min_access_size = 4, .max_access_size = 4 },
 };
 
-static int pcic_map_irq(PCIDevice *d, int irq_num) { return PCI_SLOT(d->devfn) == 5 ? 1 : (PCI_SLOT(d->devfn) == 2 ? 2 : 0); }   /* FPGA (slot 1) -> irq[0], Carmine (slot 5) -> irq[1], USB (slot 2) -> irq[2] (IRL 4) */
+static int pcic_map_irq(PCIDevice *d, int irq_num)
+{
+    static const int lines[] = { [SLOT_FPGA] = 0, [SLOT_USB] = 2, [SLOT_DSP] = 3, [SLOT_CARMINE] = 1 };
+    return PCI_SLOT(d->devfn) < ARRAY_SIZE(lines) ? lines[PCI_SLOT(d->devfn)] : 0;
+}
+
 static void pcic_set_irq(void *opaque, int irq_num, int level)
 {
     qemu_irq *pic = opaque;
@@ -1149,13 +1157,13 @@ static void usb_init(PCIBus *bus)
 {
     static const unsigned ports[] = { 3, 2 };
     unsigned first = 0;
-    PCIDevice *ehci = pci_new_multifunction(PCI_DEVFN(2, 2), "ich9-usb-ehci1");
+    PCIDevice *ehci = pci_new_multifunction(PCI_DEVFN(SLOT_USB, 2), "ich9-usb-ehci1");
 
     qdev_set_id(DEVICE(ehci), g_strdup("usb"), &error_fatal);
     qdev_prop_set_uint32(DEVICE(ehci), "maxframes", 8);     /* looks for new transfers every 5 ms when idle, not 64 */
     pci_realize_and_unref(ehci, bus, &error_fatal);
     for (int i = 0; i < ARRAY_SIZE(ports); i++) {
-        PCIDevice *ohci = pci_new_multifunction(PCI_DEVFN(2, i), "pci-ohci");
+        PCIDevice *ohci = pci_new_multifunction(PCI_DEVFN(SLOT_USB, i), "pci-ohci");
 
         qdev_prop_set_string(DEVICE(ohci), "masterbus", "usb.0");
         qdev_prop_set_uint32(DEVICE(ohci), "firstport", first);
@@ -1165,7 +1173,7 @@ static void usb_init(PCIBus *bus)
     }
 }
 
-void cic_pci_init(MemoryRegion *sysmem, qemu_irq irq, qemu_irq irq_carmine, qemu_irq irq_usb)
+void cic_pci_init(MemoryRegion *sysmem, qemu_irq irq, qemu_irq irq_carmine, qemu_irq irq_usb, qemu_irq irq_dsp)
 {
     DeviceState *dev = qdev_new(TYPE_CIC_PCIC);
     SysBusDevice *sb = SYS_BUS_DEVICE(dev);
@@ -1175,13 +1183,15 @@ void cic_pci_init(MemoryRegion *sysmem, qemu_irq irq, qemu_irq irq_carmine, qemu
     sysbus_connect_irq(sb, 0, irq);
     sysbus_connect_irq(sb, 1, irq_carmine);
     sysbus_connect_irq(sb, 2, irq_usb);
+    sysbus_connect_irq(sb, 3, irq_dsp);
     bus = PCI_HOST_BRIDGE(dev)->bus;
     if (!getenv("CIC_NOFPGA")) {
-        pci_create_simple(bus, PCI_DEVFN(1, 0), "cic-fpga");
+        pci_create_simple(bus, PCI_DEVFN(SLOT_FPGA, 0), "cic-fpga");
     }
     if (!getenv("CIC_NOCARMINE")) {
-        pci_create_simple(bus, PCI_DEVFN(5, 0), "cic-carmine");
+        pci_create_simple(bus, PCI_DEVFN(SLOT_CARMINE, 0), "cic-carmine");
     }
+    pci_create_simple(bus, PCI_DEVFN(SLOT_DSP, 0), "cic-dsp");
     if (!getenv("CIC_NOUSB")) {
         usb_init(bus);
     }

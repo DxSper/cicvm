@@ -64,7 +64,7 @@ function connect() {
 
 // ---- display
 
-const canvas = $("canvas").getContext("2d");
+const canvas = $("#screen canvas").getContext("2d");
 async function draw(blob) {
   const image = await createImageBitmap(blob);
   canvas.drawImage(image, 0, 0);
@@ -86,7 +86,7 @@ function render() {
   for (const control of document.querySelectorAll("aside button, aside input, #prompt input")) control.disabled = !ready;
   for (const button of document.querySelectorAll("#pause, #reboot, aside form button, .plugged button")) button.disabled = !ready || busy;
 
-  $("canvas").hidden = !ready;
+  $("#screen canvas").hidden = !ready;
   $("#notice").hidden = ready;
   $("#notice").textContent = state === "starting" ? "Starting" : error || "This VM is off";
   $("#progress").hidden = state !== "starting";
@@ -97,6 +97,7 @@ function render() {
     ...Object.entries(network.ports).map(([guest, host]) => `Port ${guest}: 127.0.0.1:${host}`)].join("\n"));
   showPlugged("#phone", "#phoned", phone && (phone.error || `${phone.to}\n${phone.connected ? "Connected" : "Waiting for the CIC"}`));
   $("#warp").checked = Boolean(status.warp);
+  watchVideo(Boolean(status.video) && !$("#video").hidden);
 
   const [processor, memory, uptime] = document.querySelectorAll("#usage dd");
   processor.textContent = ready ? `${status.cores.toFixed(2)} cores` : "–";
@@ -137,6 +138,75 @@ function renderVms(vms) {
     Object.assign(button.firstChild, { className: `dot ${vm.paused ? "paused" : vm.state}`, title: vm.paused ? "Paused" : STATES[vm.state] });
     button.lastChild.textContent = vm.paused ? "Paused" : vm.state === "ready" ? `CPU ${Math.round(vm.cores * 100)}%` : "";
   });
+}
+
+// ---- video decoder
+
+let film;               // the connection, while the panel is open and the CIC plays
+
+function join(parts) {
+  const whole = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    whole.set(part, at);
+    at += part.length;
+  }
+  return whole;
+}
+
+function watchVideo(wanted) {
+  if (!wanted) return film?.close();
+  if (film) return;
+  const picture = $("#video canvas");
+  const message = $("#video p");
+  const socket = film = new WebSocket(`${location.origin.replace("http", "ws")}/api/video?vm=${name}`);
+  socket.binaryType = "arraybuffer";
+  let failed = false;
+  const fail = () => {
+    failed = true;
+    picture.hidden = true;
+    message.hidden = false;
+    message.textContent = "This browser cannot decode the video. Record it with: cicvm video";
+  };
+  if (!window.VideoDecoder) fail();
+  const decoder = failed ? null : new VideoDecoder({
+    output: frame => {
+      picture.width = frame.displayWidth;
+      picture.height = frame.displayHeight;
+      picture.getContext("2d").drawImage(frame, 0, 0);
+      frame.close();
+      picture.hidden = false;
+      message.hidden = true;
+    },
+    error: fail,
+  });
+  let head = [];        // sequence and picture parameters, sent again with each key picture
+  let codec = "";
+  let count = 0;
+  socket.onmessage = ({ data }) => {
+    if (failed) return;
+    const unit = new Uint8Array(data);
+    const kind = unit[4] & 31;
+    if (kind === 7) {
+      head = [];
+      const found = `avc1.${[...unit.slice(5, 8)].map(byte => byte.toString(16).padStart(2, "0")).join("")}`;
+      if (found !== codec) decoder.configure({ codec: codec = found, optimizeForLatency: true });
+    }
+    if (kind === 7 || kind === 8) head.push(unit);
+    if (!codec || (kind !== 1 && kind !== 5)) return;
+    const key = kind === 5;
+    decoder.decode(new EncodedVideoChunk({
+      type: key ? "key" : "delta", timestamp: count++,
+      data: join(key ? [...head, unit] : [unit]),
+    }));
+  };
+  socket.onclose = () => {
+    film = null;
+    if (decoder && decoder.state !== "closed") decoder.close();
+    if (failed) return;
+    picture.hidden = true;
+    message.hidden = false;
+  };
 }
 
 // ---- log
@@ -200,6 +270,7 @@ function show(panel) {
   $("#follow").hidden = !log || following;
   if (log && following) $("#log").scrollTop = $("#log").scrollHeight;
   if (panel === "terminal") $("#prompt input").focus();
+  watchVideo(Boolean(status.video) && panel === "video");
 }
 
 for (const tab of tabs) tab.onclick = () => show(tab.ariaSelected === "true" ? "" : tab.dataset.panel);

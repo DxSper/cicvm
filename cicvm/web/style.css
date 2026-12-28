@@ -65,6 +65,8 @@ main > header { display: flex; justify-content: space-between; align-items: cent
 }
 #screen:focus-visible { outline-offset: 3px; }
 canvas { display: block; width: 100%; height: 100%; }
+#video { display: grid; grid: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; padding: 10px; color: var(--quiet); }
+#video canvas { width: auto; height: auto; max-width: 100%; max-height: 100%; }
 #notice { position: absolute; inset: 0; display: grid; place-content: center; padding: 24px; color: #98989d; text-align: center; font-size: 15px; }
 #progress { position: absolute; left: 50%; bottom: 24%; width: 240px; height: 4px; translate: -50%; appearance: none; border: 0; border-radius: 2px; overflow: hidden; background: #ffffff26; }
 #progress::-webkit-progress-bar { background: none; }

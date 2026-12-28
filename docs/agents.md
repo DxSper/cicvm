@@ -141,6 +141,20 @@ Without `--to`, the server is `127.0.0.1:5277`: the head unit server of Android 
 - Once in accessory mode, the phone stays in it until it is unplugged, as a real one does.
 - `snap save`, `snap load` and `reboot` need the phone unplugged.
 
+## Video decoder
+
+The CIC has a DM642 chip that decodes video, for DVDs and Android Auto. The engine plays its part for the driver of the CIC, which starts it as usual (`/dev/dspipc/dm642.0`), but decodes nothing: it hands over the H.264 stream.
+
+```console
+$ cicvm video drive.h264
+drive.h264
+```
+
+- `video` waits for the first picture (`-t`, 60 s), then records until the program stops the playback or Ctrl+C. The file opens in ffmpeg or VLC.
+- A recording that starts in the middle of a playback goes back to the last key picture, so it always decodes.
+- The Video panel of the interface shows the same stream live. `cicvm shot` does not include it.
+- Each buffer is taken at once: the timing of the real chip, its audio and its MPEG-2 decoder are not reproduced.
+
 ## EEPROM faults
 
 `cicvm eeprom arm` makes the guest's next writes fail, to test code that must survive it:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -236,6 +237,14 @@ def shot(vm: Client, args) -> None:
     emit(args, {"file": str(Path(args.file).resolve())}, args.file)
 
 
+def video(vm: Client, args) -> None:
+    size = 0
+    with open(args.file, "wb") as file, contextlib.suppress(KeyboardInterrupt):
+        for data in vm.video(args.timeout):
+            size += file.write(data)
+    emit(args, {"file": str(Path(args.file).resolve()), "size": size}, args.file)
+
+
 def key(vm: Client, args) -> None:
     for name in args.keys:
         vm.press(name, args.hold)
@@ -437,6 +446,9 @@ def parser() -> argparse.ArgumentParser:
 
     c = add(commands, "shot", shot, "save the display as PNG")
     c.add_argument("file", nargs="?", default="screen.png")
+    c = add(commands, "video", video, "record what the CIC sends to its video decoder, until it stops or Ctrl+C")
+    c.add_argument("file", nargs="?", default="video.h264")
+    c.add_argument("-t", "--timeout", type=float, default=60, metavar="S", help="how long to wait for a picture")
     c = add(commands, "key", key, "press iDrive keys")
     c.add_argument("keys", nargs="+", choices=KEYS, metavar="KEY", help=", ".join(KEYS))
     c.add_argument("--hold", type=float, default=0.1, metavar="S")

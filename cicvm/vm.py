@@ -22,6 +22,7 @@ from .guest import CommandTimeout, Gps, LostOutput, Shell, ShellError
 from .knob import Knob
 from .paths import Paths
 from .phone import ANDROID_AUTO, Phone
+from .video import Video, Viewer
 
 BOOT_SILENCE = 300             # a start that logs nothing for this long is stuck
 BOOT_ATTEMPTS = 3
@@ -85,6 +86,7 @@ class VM:
         self.stick: dict | None = None
         self.network: dict | None = None
         self.phone: Phone | None = None
+        self.video: Video | None = None
         self.loaded = ""                # snapshot held in the engine's memory
         self.warp = self.paused = False
         self.launches = 0
@@ -140,7 +142,8 @@ class VM:
             self.state, self.error = "failed", engine.last_words() or "the engine stopped"
         status = {"name": self.name, "state": self.state, "error": self.error, "task": self.task,
                   "snapshot": self.loaded, "warp": self.warp, "paused": self.paused, "usb": self.stick,
-                  "network": self.network, "phone": phone.status() if phone else None}
+                  "network": self.network, "phone": phone.status() if phone else None,
+                  "video": self.video.status() if self.video else None}
         if engine and engine.alive:
             status |= engine.usage()
             status["uptime"] = round(time.monotonic() - self._started)
@@ -215,6 +218,7 @@ class VM:
                                   steady, flash, disk_image)
             self.display = Display(self.rundir / FRAME)
             self._gps = Gps(self._engine.gps_port)
+            self.video = Video(self._engine.video_port)
             self._shell: Shell | None = None
         self.launches += 1
         self._started, self._sticks, self._adapters, self._phones = time.monotonic(), 0, 0, 0
@@ -315,12 +319,14 @@ class VM:
             return
         engine.stop()
         self._gps.close()
+        if self.video:
+            self.video.close()
         self.knob.close()
         if self._shell:
             self._shell.close()
         if self.phone:
             self.phone.close()
-        self._engine, self.stick, self.network, self.phone, self.loaded = None, None, None, None, ""
+        self._engine, self.stick, self.network, self.phone, self.video, self.loaded = None, None, None, None, None, ""
 
     def pause(self) -> None:
         """Freeze the guest and its clock. The next operation resumes it."""
@@ -403,6 +409,7 @@ class VM:
             if name == self.loaded:
                 self._engine.monitor.checked("cic_snap load")
                 self.knob.state = self._saved_knob
+                self.video.cut()
                 self._shell.drain()
             else:
                 self._read_snapshot(self._snapshot_file(name))
@@ -424,6 +431,7 @@ class VM:
             self._engine.monitor.checked(f"cic_snap read {file.as_posix()}")
         self._saved_knob, self._baseline = tuple(beside["knob"]), beside.get("storage")
         self.knob.state = self._saved_knob
+        self.video.cut()
 
     def _storage(self) -> dict:
         try:
@@ -662,6 +670,12 @@ class VM:
 
     def _listening(self) -> set[int]:
         return {int(port) for port in re.findall(r"\*\.(\d+)\s.*LISTEN", self._sh("netstat -an"))}
+
+    def watch_video(self) -> Viewer:
+        video = self.video
+        if self.state != "ready" or not video:
+            raise VMError(f"{self.name} is not running")
+        return video.watch()
 
     def disconnect(self) -> None:
         with self.reserve("net unplug"):

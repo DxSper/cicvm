@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import os
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -61,24 +63,28 @@ class Client:
                 raise ConnectionError(f"the service did not start, see {home / 'service.log'}")
             time.sleep(0.1)
 
-    def _request(self, method: str, path: str, body: dict | None = None) -> bytes:
+    @contextlib.contextmanager
+    def _open(self, method: str, path: str, body: dict | None = None) -> Iterator[http.client.HTTPResponse]:
         connection = http.client.HTTPConnection(HOST, self.port, timeout=None if method != "GET" else 1000)
         try:
             connection.request(method, path, None if body is None else json.dumps(body),
                                {"Content-Type": "application/json", "X-Agent": self.agent})
             response = connection.getresponse()
-            data = response.read()
+            if response.status >= 400:
+                try:
+                    details = json.loads(response.read())
+                except ValueError:
+                    details = {}
+                if response.status == 422 and "detail" in details:
+                    details["error"] = "; ".join(d["msg"] for d in details["detail"])
+                raise ApiError(response.status, details)
+            yield response
         finally:
             connection.close()
-        if response.status >= 400:
-            try:
-                details = json.loads(data)
-            except ValueError:
-                details = {}
-            if response.status == 422 and "detail" in details:
-                details["error"] = "; ".join(d["msg"] for d in details["detail"])
-            raise ApiError(response.status, details)
-        return data
+
+    def _request(self, method: str, path: str, body: dict | None = None) -> bytes:
+        with self._open(method, path, body) as response:
+            return response.read()
 
     def call(self, method: str, path: str, body: dict | None = None):
         return json.loads(self._request(method, path, body))
@@ -150,6 +156,12 @@ class Client:
 
     def screenshot(self) -> bytes:
         return self._request("GET", f"/api/vms/{quote(self.vm)}/screen.png")
+
+    def video(self, timeout: float = 60) -> Iterator[bytes]:
+        """The H.264 stream the CIC sends to its video decoder, until it stops playing."""
+        with self._open("GET", f"/api/vms/{quote(self.vm)}/video?timeout={timeout}") as response:
+            while data := response.read1():
+                yield data
 
     def press(self, key: str, hold: float = 0.1) -> None:
         self._vm("POST", "/input", {"key": key, "hold": hold})

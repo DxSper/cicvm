@@ -41,6 +41,7 @@
         <button role="tab" data-panel="log" aria-selected="false">Log</button>
         <button role="tab" data-panel="terminal" aria-selected="false">Terminal</button>
         <button role="tab" data-panel="activity" aria-selected="false">Activity</button>
+        <button role="tab" data-panel="video" aria-selected="false">Video</button>
       </div>
       <button id="follow" hidden>Jump to latest</button>
       <input id="filter" type="search" placeholder="Filter log" aria-label="Filter log" spellcheck="false" hidden>
@@ -54,6 +55,7 @@
     <div id="activity" role="tabpanel" hidden>
       <table><thead><tr><th>Time</th><th>Agent</th><th>Command</th><th>Took</th></tr></thead><tbody></tbody></table>
     </div>
+    <div id="video" role="tabpanel" hidden><canvas hidden></canvas><p>The CIC sends nothing to its video decoder.</p></div>
   </section>
 </main>
 
