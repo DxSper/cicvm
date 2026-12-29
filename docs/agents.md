@@ -11,7 +11,7 @@ Everything goes through one local service on `127.0.0.1:7785`. The CLI, the inte
 - `cicvm test` tries everything an installer needs on a VM of its own, in about three minutes, and returns 0 if all of it works. `--quick` leaves out the reboot.
 - Quote the whole guest command. Git Bash rewrites an argument that starts with `/`: start it with `//`.
 - `cicvm wait` returns 1 when nothing matched in time.
-- `--json`, before the command, prints JSON.
+- `--json` before the command prints one JSON value per result. On a service error, the object includes `error`, `http_status`, `status` (125) and any partial guest output in `output`. Diagnostics still go to standard error.
 - `cicvm --json setup DIR` returns a single report with `ready` and `problems`, even when it first downloads the engine.
 - `CICVM_VM` selects the VM and `CICVM_AGENT` names you in the activity log. An agent name fits in the `X-Agent` HTTP header with up to 40 printable Latin-1 characters.
 - Commands launched together on the same home and port share one service startup. `cicvm quit` stops every VM and waits for the service to release its port.
@@ -110,7 +110,7 @@ sh 'test -f /mnt/HBpersistence/app/start.sh'
 
 - `sleep` is the only extra word. `#` starts a comment.
 - A script can start with `up` even when the VM does not exist yet. Each VM has its own log position. A `wait` sees lines since the previous `wait` on that VM or the start of the script. After `reboot` or `down` it searches that VM's new log from the beginning.
-- `cicvm play --check FILE` checks the syntax of every line without starting the service or executing commands. Use `cicvm --json play --check FILE` for the step count and the list of VM names. Files used by individual commands and the state of each VM are checked at execution time.
+- `cicvm play --check FILE` checks every line offline, including VM names, regular expressions, numeric limits and EEPROM ranges. Use `cicvm --json play --check FILE` for the step count and the list of VM names. Files used by individual commands and the state of each VM are checked at execution time.
 - `cicvm play -` reads the script from standard input. The same syntax check runs before the first command.
 - `expect` waits up to 10 seconds for the display to look like a picture taken by `shot`. Use `-t 0` for one comparison. A `--region X,Y,W,H` must fit inside both pictures. Pictures that move, such as a highlight fading in, need some `--tolerance`.
 
@@ -129,6 +129,16 @@ sleep 2
 -n right shot right.png
 shot left.png
 ```
+
+### Time a script
+
+`cicvm -n left --agent lead play pair.txt --report run.jsonl` creates a new UTF-8 file. If it already exists, the script does nothing. Each line is a JSON object written as the step finishes, including the first failed step. The example below shows a possible result for line 4.
+
+```json
+{"line": 4, "command": "car", "vm": "right", "agent": "helper", "ms": 8, "status": 0}
+```
+
+`ms` measures the step itself in milliseconds. `status` is its exit code. For `sleep` both `vm` and `agent` are null. The report omits command arguments and guest output. Use `--json` before `play` to capture the normal command results separately.
 
 ## From Python
 

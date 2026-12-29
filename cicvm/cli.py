@@ -16,6 +16,7 @@ import time
 from collections.abc import Iterable, Iterator
 from http.client import HTTPException
 from pathlib import Path
+from typing import TextIO
 
 from . import __version__
 from .car import DEVICES, GET, KEYS, KNOB, MAX_DATA, ROTATION, SET, STATUS
@@ -335,7 +336,11 @@ def parse_script(vm: Client, args) -> list[tuple[int, str, float | argparse.Name
     steps = []
     commands = parser()
     commands.set_defaults(vm=vm.vm, agent=vm.agent, json=args.json)
-    source = sys.stdin.read().removeprefix("\ufeff") if args.file == "-" else Path(args.file).read_text("utf-8-sig")
+    if args.file == "-":
+        stream = getattr(sys.stdin, "buffer", None)
+        source = stream.read().decode("utf-8-sig") if stream else sys.stdin.read().removeprefix("\ufeff")
+    else:
+        source = Path(args.file).read_text("utf-8-sig")
     for number, text in enumerate(source.splitlines(), 1):
         try:
             words = shlex.split(text, comments=True)
@@ -344,7 +349,9 @@ def parse_script(vm: Client, args) -> list[tuple[int, str, float | argparse.Name
                     raise ValueError("sleep takes one duration")
                 steps.append((number, text, duration(words[1])))
             elif words:
-                step = commands.parse_args(words)
+                # Help and version output inside a script are diagnostics, never JSON results.
+                with contextlib.redirect_stdout(sys.stderr):
+                    step = commands.parse_args(words)
                 if step.action in (serve, setup, play):
                     raise ValueError(f"{words[0]} cannot be part of a script")
                 if args.file == "-" and step.action is sh and not step.command:
@@ -365,6 +372,11 @@ def play(vm: Client, args) -> int:
         names = list(dict.fromkeys(s.vm for s in commands))
         emit(args, {"steps": len(steps), "vms": names}, f"{len(steps)} steps checked")
         return 0
+    with open(args.report, "x", encoding="utf-8") if args.report else contextlib.nullcontext() as report:
+        return run_script(vm, args, steps, commands, report)
+
+
+def run_script(vm: Client, args, steps, commands, report: TextIO | None) -> int:
     if any(needs_service(s.action) for s in commands):
         vm.ensure_service()
     # Capture each cursor before any step can produce output, even on a different VM.
@@ -381,17 +393,26 @@ def play(vm: Client, args) -> int:
     for number, text, step in steps:
         if not args.json:
             print(f"> {text.strip()}", flush=True)
-        if isinstance(step, float):
-            time.sleep(step)
-            continue
-        target = Client(step.vm, step.agent, vm.port)
-        if step.action is wait and step.start is None:
-            step.start = offsets[step.vm]
+        start, status = time.monotonic(), FAILED
+        delay = isinstance(step, float)
         try:
-            status = step.action(target, step)
+            if delay:
+                time.sleep(step)
+                status = 0
+                continue
+            target = Client(step.vm, step.agent, vm.port)
+            if step.action is wait and step.start is None:
+                step.start = offsets[step.vm]
+            status = step.action(target, step) or 0
         except (ApiError, OSError, HTTPException, ValueError, SetupError, re.error):
-            print(f"{args.file}:{number}: {step.vm} failed", file=sys.stderr)
+            print(f"{args.file}:{number}: {'sleep' if delay else step.vm} failed", file=sys.stderr)
             raise
+        finally:
+            if report:
+                row = {"line": number, "command": "sleep" if delay else step.verb,
+                       "vm": None if delay else step.vm, "agent": None if delay else step.agent,
+                       "ms": round(1000 * (time.monotonic() - start)), "status": status}
+                print(json.dumps(row), file=report, flush=True)
         if status:
             print(f"{args.file}:{number}: {step.vm} exited with status {status}", file=sys.stderr)
             return status
@@ -757,7 +778,7 @@ def parser() -> argparse.ArgumentParser:
 
     def add(group, name: str, action, summary: str):
         sub = group.add_parser(name, help=summary, description=summary)
-        sub.set_defaults(action=action)
+        sub.set_defaults(action=action, verb=sub.prog.removeprefix("cicvm "))
         return sub
 
     def nested(name: str, summary: str):
@@ -808,7 +829,9 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("-t", "--timeout", type=duration, default=10, metavar="S")
     c = add(commands, "play", play, "run a script whose lines are cicvm commands, until one fails")
     c.add_argument("file", help="UTF-8 script, or - for standard input")
-    c.add_argument("--check", action="store_true", help="check the script syntax without running it")
+    mode = c.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="check the script syntax without running it")
+    mode.add_argument("--report", metavar="FILE", help="write each step's duration and exit status to a new JSONL file")
     c = add(commands, "video", video, "record what the CIC sends to its video decoder, until it stops or Ctrl+C")
     c.add_argument("file", nargs="?", default="video.h264")
     c.add_argument("-t", "--timeout", type=timeout, default=60, metavar="S", help="how long to wait for a picture")
@@ -923,10 +946,10 @@ def main(argv: list[str] | None = None) -> int:
             vm.ensure_service()
         return args.action(vm, args) or 0
     except ApiError as e:
-        if e.output:
-            print(e.output)
+        emit(args, {"error": str(e), "http_status": e.status, "output": e.output, "status": FAILED}, e.output)
         print(f"cicvm: {e}", file=sys.stderr)
     except (OSError, HTTPException, ValueError, SetupError, re.error) as e:
+        emit(args, {"error": str(e), "status": FAILED})
         print(f"cicvm: {e}", file=sys.stderr)
     except KeyboardInterrupt:
         pass

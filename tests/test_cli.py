@@ -128,6 +128,67 @@ def test_play_preserves_the_original_api_failure(vm, tmp_path, monkeypatch, caps
     assert "script:2: small failed" in err and "VM is busy" in err
 
 
+def test_report_records_completed_steps_without_guest_commands_or_output(vm, tmp_path, monkeypatch, capsys):
+    p, report = tmp_path / "example", tmp_path / "steps.jsonl"
+    p.write_text("# comment\nkey menu\nsleep 0\n-n two --agent other sh 'echo secret'\nkey back")
+
+    def fail(self, command, timeout):
+        assert len(report.read_text().splitlines()) == 2  # available before completion
+        return "private output\n", 19
+
+    monkeypatch.setattr(Client, "run", fail)
+    assert cli.main(["--json", "-n", "one", "play", str(p), "--report", str(report)]) == 19
+    assert json.loads(capsys.readouterr().out) == {"output": "private output\n", "status": 19}
+    contents = report.read_text("utf-8")
+    assert "secret" not in contents and "private" not in contents
+    rows = [json.loads(line) for line in contents.splitlines()]
+    assert [(r["line"], r["command"], r["vm"], r["status"]) for r in rows] == [
+        (2, "key", "one", 0), (3, "sleep", None, 0), (4, "sh", "two", 19)]
+    assert rows[-1]["agent"] == "other" and all(r["ms"] >= 0 for r in rows)
+    assert vm.calls == ["menu"]
+
+
+def test_report_notes_api_errors_even_if_the_script_raises(vm, tmp_path, monkeypatch):
+    p, report = tmp_path / "example", tmp_path / "steps.jsonl"
+    p.write_text("snap load test\nkey menu")
+    monkeypatch.setattr(Client, "restore", Mock(side_effect=ApiError(409, {"error": "no snapshot"})))
+    assert cli.main(["play", "--report", str(report), str(p)]) == cli.FAILED
+    row = json.loads(report.read_text())
+    assert row["command"] == "snap load" and row["status"] == cli.FAILED
+    assert not vm.calls
+
+
+def test_report_never_overwrites_a_file_or_runs_a_bad_script(vm, tmp_path, monkeypatch):
+    monkeypatch.setattr(Client, "ensure_service", Mock(side_effect=AssertionError("started the service")))
+    p, report = tmp_path / "commands", tmp_path / "steps.jsonl"
+    p.write_text("key menu\nkey missing")
+    assert cli.main(["play", str(p), "--report", str(report)]) == cli.FAILED
+    assert not report.exists()
+    p.write_text("key menu")
+    assert cli.main(["play", str(p), "--report", str(p)]) == cli.FAILED
+    assert p.read_text() == "key menu"
+    assert not vm.calls
+
+
+def test_json_does_not_mix_guest_output_and_errors(vm, monkeypatch, capsys):
+    failure = ApiError(502, {"error": "shell timeout", "output": "line\nmore\n"})
+    monkeypatch.setattr(Client, "run", Mock(side_effect=failure))
+    assert cli.main(["--json", "sh", "test"]) == cli.FAILED
+    result = capsys.readouterr()
+    assert json.loads(result.out) == {"error": "shell timeout", "http_status": 502,
+                                      "output": "line\nmore\n", "status": cli.FAILED}
+    assert "shell timeout" in result.err
+
+
+@pytest.mark.parametrize("line", ["key --help", "--version", "wait '[broken'", "key missing"])
+def test_invalid_script_check_emits_one_json_error(vm, monkeypatch, capsys, line):
+    monkeypatch.setattr(cli.sys, "stdin", StringIO(f"# test\n{line}\n"))
+    assert cli.main(["--json", "play", "--check", "-"]) == cli.FAILED
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == cli.FAILED and "-:2:" in result["error"]
+    assert not vm.calls
+
+
 def test_explicit_wait_position_advances_only_that_vm(vm, tmp_path):
     assert play(tmp_path, "-n red wait first --from 5\n-n blue wait normal\n-n red wait second") == 0
     assert vm.calls == [("first", 5), ("normal", 100), ("second", 55)]
