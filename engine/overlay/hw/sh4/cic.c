@@ -597,7 +597,6 @@ static void cic_machine_init(MachineClass *mc)
     mc->init = cic_init;
     mc->default_cpu_type = TYPE_SH7785_CPU;
     mc->default_ram_size = 256 * MiB;
-    mc->default_ram_id = "cic.ram.default";
 }
 
 DEFINE_MACHINE("cic", cic_machine_init)
