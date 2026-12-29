@@ -154,7 +154,9 @@ static void cic_scif_write(void *opaque, hwaddr off, uint64_t val, unsigned size
         }
         s->txc++;
         s->fsr &= ~FSR_TEND;
-        timer_mod(s->txtimer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + s->tx_etu);
+        if (s->txc == 1) {                  /* else the character being sent sets the pace */
+            timer_mod(s->txtimer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + s->tx_etu);
+        }
         break;
     case 0x10: {
         /* bit by bit: writing 0 clears (if the condition no longer holds) */
@@ -166,6 +168,10 @@ static void cic_scif_write(void *opaque, hwaddr off, uint64_t val, unsigned size
         }
         if ((cleared & FSR_DR) && s->rxc > 0 && s->rxc < rtrg(s)) {
             s->fsr |= FSR_DR;
+        }
+        if (s->rxc > 0 && s->rxc < rtrg(s) && !(s->fsr & FSR_DR) && !timer_pending(s->rxtimer)) {
+            /* the driver left a few: they must interrupt it too, or they wait for the next one */
+            timer_mod(s->rxtimer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 15 * s->etu / 10);
         }
         if ((cleared & FSR_TDFE) && s->txc <= ttrg(s)) {
             s->fsr |= FSR_TDFE;
@@ -240,6 +246,8 @@ static void cic_scif_reset(DeviceState *dev)
     s->smr = 0; s->brr = 0xff; s->scr = 0; s->fsr = FSR_TEND | FSR_TDFE; s->fcr = 0;
     s->sptr = 0; s->lsr = 0; s->rer = 0;
     s->rxh = s->rxt = s->rxc = 0; s->txc = 0;
+    timer_del(s->txtimer);
+    timer_del(s->rxtimer);
 }
 
 static void cic_scif_snap(CicSnapIO *io, void *opaque)

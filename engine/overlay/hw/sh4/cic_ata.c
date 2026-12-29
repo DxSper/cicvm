@@ -203,7 +203,7 @@ static void command(uint8_t op)
     case 0xc5: start(WRITE, ata.multiple); return;
     case 0xc6: {
         uint8_t n = ata.reg[COUNT];
-        if (!n || n > MULTIPLE || (n & (n - 1))) {
+        if (n > MULTIPLE || (n & (n - 1))) {     /* 0 turns it off */
             complete(ERR_ABORT);
             return;
         }

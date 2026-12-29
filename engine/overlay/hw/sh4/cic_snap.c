@@ -29,6 +29,7 @@
 #include "../migration/savevm.h"
 #include "system/runstate.h"
 #include "system/system.h"
+#include "system/cpu-timers.h"
 #include "system/memory.h"
 #include "system/ramblock.h"
 #include "system/ramlist.h"
@@ -36,6 +37,7 @@
 #include "hw/core/cpu.h"
 #include "hw/core/ptimer.h"
 #include "exec/cputlb.h"
+#include "exec/icount.h"
 #include "exec/translation-block.h"
 #include "exec/tb-flush.h"
 #include "exec/target_page.h"
@@ -68,12 +70,11 @@ void cic_snap_sparse(CicSnapIO *io, void *p, size_t n)
 {
     uint8_t *b = p;
     for (size_t o = 0; o < n; o += PG) {
-        uint8_t used = !buffer_is_zero(b + o, PG);
-        uint8_t was = used;
+        uint8_t used = !io->load && !buffer_is_zero(b + o, PG);
         cic_snap_buf(io, &used, 1);
         if (used) {
             cic_snap_buf(io, b + o, PG);
-        } else if (io->load && was) {
+        } else if (io->load && !buffer_is_zero(b + o, PG)) {
             memset(b + o, 0, PG);
         }
     }
@@ -127,12 +128,26 @@ static int snap_load_state(QEMUFile *f, void *opaque, int version_id)
     return state_error ? -EINVAL : 0;
 }
 
+/*
+ * Timers are saved with the time they expire at.  The clock of the VM that boots
+ * counts instructions and that of the one that resumes follows the host: without
+ * this, the timers would be due as much too late as the first one was ahead.
+ */
+static int64_t saved_clock;
+
+static void snap_clock(CicSnapIO *io, void *opaque)
+{
+    saved_clock = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    CIC_SNAP(io, saved_clock);
+}
+
 static const SaveVMHandlers snap_ops = { .save_state = snap_save_state, .load_state = snap_load_state };
 
 void cic_snap_register(CicSnapFn *fn, void *opaque)
 {
     if (!nfns) {
         register_savevm_live("cic-snap", 0, 1, &snap_ops, NULL);
+        fns[nfns++].fn = snap_clock;
     }
     assert(nfns < ARRAY_SIZE(fns));
     fns[nfns].fn = fn;
@@ -280,7 +295,7 @@ static uint32_t ram_restore(Scope scope, uint32_t *seen)
             if (scope == SCRUBBED && !b->slot[p]) {
                 continue;
             }
-            if (scope == DIRTY &&
+            if (scope == DIRTY && logging &&
                 !physical_memory_get_dirty_flag(b->start + (ram_addr_t)p * PG, DIRTY_MEMORY_MIGRATION)) {
                 continue;
             }
@@ -299,8 +314,13 @@ static bool devices_save(Error **errp)
 {
     QIOChannelBuffer *ch = qio_channel_buffer_new(8 * 1024 * 1024);
     QEMUFile *f = qemu_file_new_output(QIO_CHANNEL(ch));
-    int r = qemu_save_device_state(f, errp);
+    int r;
+    state_error = false;
+    r = qemu_save_device_state(f, errp);
     qemu_fflush(f);
+    if (r == 0 && state_error) {
+        r = -EINVAL;
+    }
     if (r == 0) {
         g_free(dev_state);
         dev_len = ch->usage;
@@ -341,6 +361,7 @@ static bool snap_save(Error **errp)
             }
         }
     }
+    g_ptr_array_set_size(pool, DIV_ROUND_UP(pool_used, CHUNK_PAGES));
     ram_track();
     have_snap = true;
     return true;
@@ -351,6 +372,9 @@ static bool snap_load(Scope scope, uint32_t *copied, uint32_t *seen, Error **err
     *copied = ram_restore(scope, seen);
     if (!devices_load(errp)) {
         return false;
+    }
+    if (!icount_enabled()) {
+        cpu_set_clock(saved_clock);
     }
     ram_track();
     tlb_flush(first_cpu);
@@ -403,12 +427,12 @@ static bool file_read(const char *path, Error **errp)
         return false;
     }
     setvbuf(f, NULL, _IOFBF, 1 << 20);
-    have_snap = false;
-    ram_forget();
     if (fread(magic, 8, 1, f) != 1 || memcmp(magic, MAGIC, 8) || fread(&len, sizeof(len), 1, f) != 1 ||
         len > 256 * 1024 * 1024) {
         goto out;
     }
+    have_snap = false;
+    ram_forget();
     g_free(dev_state);
     dev_len = len;
     dev_state = g_malloc(dev_len);
@@ -500,7 +524,7 @@ void hmp_cic_snap(Monitor *mon, const QDict *qdict)
     } else {
         error_setg(&err, "usage: cic_snap save|load|verify|write <file>|read <file>|info");
     }
-    if (ok && run) {
+    if (run && (ok || !strcmp(op, "save"))) {
         vm_start();
     }
     if (ok) {

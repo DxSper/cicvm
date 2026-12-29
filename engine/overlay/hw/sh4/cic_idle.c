@@ -2,6 +2,8 @@
  * The CIC kernel has no sleep instruction in its idle thread: it loops on a
  * kernel call. Each pass may still complete deferred work, so the vCPU only
  * sleeps after a run of passes with no interrupt and no other call between them.
+ * It never sleeps before the first interrupt: until the kernel has started its
+ * clock, nothing would wake it.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -17,14 +19,22 @@
 
 #define IDLE_CALL_PC    0x8807422cu
 #define IDLE_CALL       2
-#define QUIET_PASSES    100
+#define QUIET_PASSES    8
 
 CicStats cic_stats;
 static unsigned quiet_passes;
+static bool interrupted;        /* since the reset */
 static bool warp;
 
 void cic_idle_busy(void)
 {
+    interrupted = true;
+    quiet_passes = 0;
+}
+
+void cic_idle_reset(void)
+{
+    interrupted = false;
     quiet_passes = 0;
 }
 
@@ -51,9 +61,10 @@ bool cic_idle_trap(CPUArchState *env, uint32_t tra)
         return false;
     }
     if (env->pc != IDLE_CALL_PC || !(env->sr & (1u << SR_MD)) || (env->sr & (1u << SR_BL))) {
+        quiet_passes = 0;
         return false;
     }
-    if (++quiet_passes < QUIET_PASSES) {
+    if (!interrupted || ++quiet_passes < QUIET_PASSES) {
         return false;
     }
     quiet_passes = 0;
@@ -78,8 +89,8 @@ void hmp_cic_stats(Monitor *mon, const QDict *qdict)
     monitor_printf(mon, "halts=%" PRIu64 " skipped_ms=%" PRIu64
                    " ldtlb=%" PRIu64
                    " asid_switches=%" PRIu64 " asid_evictions=%" PRIu64
-                   " fills=%" PRIu64 "\n",
+                   " fills=%" PRIu64 " shadow_hits=%" PRIu64 "\n",
                    cic_stats.halts, cic_stats.skipped_ns / SCALE_MS,
                    m->ldtlb, m->asid_switches,
-                   m->asid_evictions, m->fills);
+                   m->asid_evictions, m->fills, m->shadow_hits);
 }

@@ -1006,8 +1006,9 @@ static void carmine_compose(CicPciMem *s)
     }
     if (memory_region_is_ram(&s->bar1)) {
         for (int n = 0; n < 6; n++) {
-            uint32_t ls = ((cfg[n * 3 + 1] >> 16) & 0xfff) * 64, lh2 = (cfg[n * 3 + 1] & 0xfff) + 1, b = cfg[n * 3 + 2];
-            if ((cfg[n * 3] & 0x80000000) && ls && b && b + (uint64_t)ls * lh2 <= 0x8000000) {
+            uint32_t ls = ((cfg[n * 3 + 1] >> 16) & 0xfff) * 64, b = cfg[n * 3 + 2];
+            uint32_t lh2 = MIN((cfg[n * 3 + 1] & 0xfff) + 1, CFB_H);
+            if (n != 1 && /* the video layer, below */ (cfg[n * 3] & 0x80000000) && ls && b && b + (uint64_t)ls * lh2 <= 0x8000000) {
                 DirtyBitmapSnapshot *snap = memory_region_snapshot_and_clear_dirty(&s->bar1, b, (hwaddr)ls * lh2, DIRTY_MEMORY_VGA);
                 if (memory_region_snapshot_get_dirty(&s->bar1, snap, b, (hwaddr)ls * lh2)) {
                     dirty = true;

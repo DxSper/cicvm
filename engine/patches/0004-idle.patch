@@ -34,7 +34,7 @@
  }
 --- a/system/cpu-timers.c
 +++ b/system/cpu-timers.c
-@@ -100,6 +100,17 @@
+@@ -100,6 +100,27 @@
      return ti;
  }
  
@@ -49,17 +49,29 @@
 +                       &timers_state.vm_clock_lock);
 +}
 +
++void cpu_set_clock(int64_t ns)
++{
++    seqlock_write_lock(&timers_state.vm_clock_seqlock,
++                       &timers_state.vm_clock_lock);
++    timers_state.cpu_clock_offset =
++        ns - (timers_state.cpu_ticks_enabled ? get_clock() : 0);
++    seqlock_write_unlock(&timers_state.vm_clock_seqlock,
++                       &timers_state.vm_clock_lock);
++}
++
  /*
   * enable cpu_get_ticks()
   * Caller must hold BQL which serves as mutex for vm_clock_seqlock.
 --- a/include/system/cpu-timers.h
 +++ b/include/system/cpu-timers.h
-@@ -35,6 +35,8 @@
+@@ -35,6 +35,10 @@
   * the time between vm_start and vm_stop
   */
  int64_t cpu_get_clock(void);
 +/* Move the virtual clock forward. Caller holds the BQL. */
 +void cpu_skip_clock(int64_t ns);
++/* The time of the virtual clock, when it does not count instructions. */
++void cpu_set_clock(int64_t ns);
  
  void qemu_timer_notify_cb(void *opaque, QEMUClockType type);
  

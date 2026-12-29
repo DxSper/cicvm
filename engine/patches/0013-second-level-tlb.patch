@@ -1,0 +1,383 @@
+--- a/target/sh4/cpu.h
++++ b/target/sh4/cpu.h
+@@ -271,10 +271,11 @@ void superh_cpu_do_interrupt(CPUState *cpu);
+ bool superh_cpu_exec_interrupt(CPUState *cpu, int int_req);
+ void cpu_sh4_invalidate_tlb(CPUSH4State *s);
+ void cpu_sh4_set_asid(CPUSH4State *env, uint8_t asid);
++void cpu_sh4_shadow_clear(CPUSH4State *env);
+ void cpu_sh4_flush_tlb_entry(CPUSH4State *env, const tlb_t *e);
+ 
+ typedef struct SH4MMUStats {
+-    uint64_t ldtlb, asid_switches, asid_evictions, fills;
++    uint64_t ldtlb, asid_switches, asid_evictions, fills, shadow_hits;
+ } SH4MMUStats;
+ 
+ extern SH4MMUStats sh4_mmu_stats;
+--- a/target/sh4/helper.c
++++ b/target/sh4/helper.c
+@@ -26,6 +26,8 @@
+ #include "exec/log.h"
+ #include "accel/tcg/cpu-loop.h"
+ #include "qemu/plugin.h"
++#include "qemu/units.h"
++#include "system/physmem.h"
+ 
+ #if !defined(CONFIG_USER_ONLY)
+ #include "hw/sh4/sh_intc.h"
+@@ -331,6 +333,213 @@ static bool tlb_same_translation(const tlb_t *a, const tlb_t *b)
+            a->sh == b->sh && a->pr == b->pr && a->d == b->d;
+ }
+ 
++/*
++ * Second-level TLB.  The guest refills its 64 entries in software, tens of
++ * thousands of times a second even at rest, nearly always with a translation
++ * it has already loaded once.  Every ldtlb is remembered here, and a miss is
++ * answered from here when the access is allowed.  To the guest this is a UTLB
++ * with many more entries, so its invalidations must cover them too; the kernel
++ * invalidates by scanning the 64 entries, see shadow_scan.
++ *
++ * Kernel addresses, from 0xC0000000, stay out, see shadow_drop_windows.
++ *
++ * Every page in the softmmu tables comes from an entry in the UTLB, the ITLB or
++ * this table: an entry that leaves the last of them takes its pages along.
++ */
++#define SHADOW_BITS 15
++#define SHADOW_SIZE (1u << SHADOW_BITS)
++#define SHADOW_SHARED 256
++#define SHADOW_END_VPN (0xc0000000u >> 10)
++
++static struct { tlb_t e; uint32_t gen; } shadow[SHADOW_SIZE];
++static uint32_t shadow_gen[SHADOW_SHARED + 1];
++static uint8_t shadow_sizes;            /* page sizes seen, one bit each */
++static bool shadow_shared_by[256];      /* ASIDs that loaded shared pages */
++
++static uint32_t shadow_space(const tlb_t *e)
++{
++    return e->sh ? SHADOW_SHARED : e->asid;
++}
++
++static uint32_t shadow_index(uint32_t vpn, uint32_t space, int sz)
++{
++    uint32_t page = vpn / (tlb_sz_bytes(sz) >> 10);
++
++    return (((page << 2) | sz) ^ (space << 22)) * 2654435761u >> (32 - SHADOW_BITS);
++}
++
++static tlb_t *shadow_find(uint32_t vpn, uint32_t space, int sz)
++{
++    uint32_t i = shadow_index(vpn, space, sz);
++    tlb_t *e = &shadow[i].e;
++    uint32_t mask = ~((tlb_sz_bytes(sz) >> 10) - 1);
++
++    return e->v && e->sz == sz && shadow_space(e) == space &&
++           shadow[i].gen == shadow_gen[space] &&
++           ((e->vpn ^ vpn) & mask) == 0 ? e : NULL;
++}
++
++/*
++ * The same page with the same rights, for two entries found at one key: the
++ * guest loads a large page under the address that missed, and a shared one
++ * under the ASID that did.
++ */
++static bool shadow_same(const tlb_t *a, tlb_t b)
++{
++    b.vpn = a->vpn;
++    if (a->sh) {
++        b.asid = a->asid;
++    }
++    return tlb_same_translation(a, &b);
++}
++
++static bool shadow_holds(const tlb_t *e)
++{
++    const tlb_t *s = shadow_find(e->vpn, shadow_space(e), e->sz);
++
++    return s && shadow_same(s, *e);
++}
++
++static const tlb_t *shadow_lookup(CPUSH4State *env, vaddr address)
++{
++    uint32_t vpn = (uint32_t)address >> 10;
++
++    for (int sz = 0; sz < 4; sz++) {
++        if (shadow_sizes & (1u << sz)) {
++            const tlb_t *e = shadow_find(vpn, env->pteh & PTEH_ASID_MASK, sz);
++            if (!e) {
++                e = shadow_find(vpn, SHADOW_SHARED, sz);
++            }
++            if (e) {
++                return e;
++            }
++        }
++    }
++    return NULL;
++}
++
++static void shadow_put(CPUSH4State *env, const tlb_t *e)
++{
++    uint32_t space = shadow_space(e);
++    uint32_t i = shadow_index(e->vpn, space, e->sz);
++    const tlb_t *old = &shadow[i].e;
++
++    if (e->vpn >= SHADOW_END_VPN) {
++        return;
++    }
++    if (old->v && !(shadow_find(e->vpn, space, e->sz) && shadow_same(old, *e))) {
++        cpu_sh4_flush_tlb_entry(env, old);
++    }
++    shadow[i].e = *e;
++    shadow[i].gen = shadow_gen[space];
++    shadow_sizes |= 1u << e->sz;
++    if (e->sh) {
++        shadow_shared_by[e->asid] = true;
++    }
++}
++
++static void shadow_drop(CPUSH4State *env, uint32_t vpn, uint32_t space, int sz)
++{
++    tlb_t *e = shadow_find(vpn, space, sz);
++
++    if (e) {
++        cpu_sh4_flush_tlb_entry(env, e);
++        e->v = 0;
++    }
++}
++
++void cpu_sh4_shadow_clear(CPUSH4State *env)
++{
++    memset(shadow, 0, sizeof(shadow));
++    memset(shadow_shared_by, 0, sizeof(shadow_shared_by));
++    shadow_sizes = 0;
++    tlb_flush(env_cpu(env));
++}
++
++static void shadow_drop_range(CPUSH4State *env, uint32_t asid,
++                              uint32_t start, uint32_t end)
++{
++    if (end <= start || end - start > 64 * MiB) {
++        cpu_sh4_shadow_clear(env);
++        return;
++    }
++    for (int sz = 0; sz < 4; sz++) {
++        uint32_t len = tlb_sz_bytes(sz);
++        if (shadow_sizes & (1u << sz)) {
++            for (uint64_t a = start & ~(len - 1); a < end; a += len) {
++                shadow_drop(env, a >> 10, asid, sz);
++                shadow_drop(env, a >> 10, SHADOW_SHARED, sz);
++            }
++        }
++    }
++}
++
++static void shadow_drop_asid(CPUSH4State *env, uint8_t asid)
++{
++    tlb_t any = { .asid = asid };
++    uint16_t idxmap = tlb_entry_idxmap(env, &any);
++
++    if (shadow_shared_by[asid]) {
++        cpu_sh4_shadow_clear(env);
++        return;
++    }
++    shadow_gen[asid]++;
++    if (idxmap) {
++        tlb_flush_by_mmuidx(env_cpu(env), idxmap);
++    }
++}
++
++/*
++ * The kernel copies between processes through ten windows of 8 MB, used in
++ * turn.  Before it points the first one elsewhere again it clears UTLB entry 0
++ * and no other: on silicon the refills in between have replaced the rest.
++ * With so few refills left they would survive, so they all go here.
++ */
++#define WINDOWS_VPN (0xd0000000u >> 10)
++#define WINDOWS_END_VPN ((0xd0000000u + 10 * 8 * MiB) >> 10)
++
++static void shadow_drop_windows(CPUSH4State *env)
++{
++    for (int i = 0; i < UTLB_SIZE + ITLB_SIZE; i++) {
++        tlb_t *e = i < UTLB_SIZE ? &env->utlb[i] : &env->itlb[i - UTLB_SIZE];
++        if (e->v && e->vpn >= WINDOWS_VPN && e->vpn < WINDOWS_END_VPN) {
++            cpu_sh4_flush_tlb_entry(env, e);
++            e->v = 0;
++        }
++    }
++}
++
++/*
++ * The guest reads the UTLB address array only to invalidate: it scans the
++ * entries and clears those that match.  The two loops of the QNX kernel are
++ * recognised by their code, with their arguments still in registers: ASID in
++ * r4, and for the first a range from r5 to r6.  Any other reader empties the
++ * table, which is always safe.
++ */
++static void shadow_scan(CPUSH4State *env, int index)
++{
++    static const uint16_t range[] = {
++        0x013e, 0x6213, 0x22a9, 0x611c, 0x3140, 0x8b04, 0x3252, 0x8b02, 0x3262, 0x8900, 0x0396,
++    };
++    static const uint16_t space[] = { 0x012e, 0x611c, 0x3140, 0x8b00, 0x0266 };
++    uint16_t code[ARRAY_SIZE(range)] = { 0 };
++    const uint32_t *r = env->gregs;
++
++    if (index != 0) {
++        return;
++    }
++    if (env->pc >= 0x80000000 && env->pc < 0xc0000000) {
++        physical_memory_read(env->pc & 0x1fffffff, code, sizeof(code));
++    }
++    if (!memcmp(code, range, sizeof(range))) {
++        shadow_drop_range(env, r[4], r[5], r[6]);
++    } else if (!memcmp(code, space, sizeof(space))) {
++        shadow_drop_asid(env, r[4]);
++    } else {
++        cpu_sh4_shadow_clear(env);
++    }
++}
++
+ /* An entry identical to the evicted ITLB entry is still in the UTLB. */
+ static bool itlb_entry_backed_by_utlb(CPUSH4State *env, const tlb_t *ie)
+ {
+@@ -375,7 +584,8 @@ static int copy_utlb_entry_itlb(CPUSH4State *env, int utlb)
+      * every process that runs code in more than 4 pages thrash the softmmu
+      * TLB (one page flush + refill per ITLB replacement).
+      */
+-    if (ientry->v && !itlb_entry_backed_by_utlb(env, ientry)) {
++    if (ientry->v && !shadow_holds(ientry) &&
++        !itlb_entry_backed_by_utlb(env, ientry)) {
+         cpu_sh4_flush_tlb_entry(env, ientry);
+     }
+     *ientry = env->utlb[utlb];
+@@ -477,6 +687,33 @@ static int extra_prot_for_utlb_hit(CPUSH4State *env, const tlb_t *ue,
+     return 0;
+ }
+ 
++/*
++ * A UTLB miss that the shadow can answer.  When the access is not allowed the
++ * guest takes the miss, reloads the entry and then takes the right exception.
++ */
++static bool shadow_answers(CPUSH4State *env, hwaddr *physical, int *prot,
++                           vaddr address, MMUAccessType access_type)
++{
++    bool user = cic_sr_user(env, access_type);
++    const tlb_t *e;
++
++    if ((env->mmucr & MMUCR_SV)) {
++        return false;
++    }
++    e = shadow_lookup(env, address);
++    if (!e || (user && !(e->pr & 2)) ||
++        (access_type == MMU_DATA_STORE && !((e->pr & 1) && e->d))) {
++        return false;
++    }
++    sh4_mmu_stats.shadow_hits++;
++    *physical = tlb_entry_phys(e, address);
++    *prot = PAGE_READ | PAGE_EXEC;
++    if ((e->pr & 1) && e->d) {
++        *prot |= PAGE_WRITE;
++    }
++    return true;
++}
++
+ /* Match address against MMU
+    Return MMU_OK, MMU_DTLB_MISS_READ, MMU_DTLB_MISS_WRITE,
+    MMU_DTLB_INITIAL_WRITE, MMU_DTLB_VIOLATION_READ,
+@@ -547,6 +784,11 @@ static int get_mmu_address(CPUSH4State *env, hwaddr *physical,
+                 ? MMU_DTLB_MISS_WRITE : MMU_DTLB_MISS_READ;
+         }
+     }
++    if ((n == MMU_ITLB_MISS || n == MMU_DTLB_MISS_READ ||
++         n == MMU_DTLB_MISS_WRITE) &&
++        shadow_answers(env, physical, prot, address, access_type)) {
++        return MMU_OK;
++    }
+     if (n >= 0) {
+         n = MMU_OK;
+         *physical = ((matching->ppn << 10) & ~(matching->size - 1))
+@@ -612,12 +854,9 @@ void cpu_load_tlb(CPUSH4State * env)
+     CPUState *cs = env_cpu(env);
+     int n = cpu_mmucr_urc(env->mmucr);
+     tlb_t * entry = &env->utlb[n];
++    tlb_t old = *entry;
+ 
+     sh4_mmu_stats.ldtlb++;
+-    if (entry->v) {
+-        /* Overwriting valid entry in utlb. */
+-        cpu_sh4_flush_tlb_entry(env, entry);
+-    }
+ 
+     /* Take values into cpu status from registers. */
+     entry->asid = (uint8_t)cpu_pteh_asid(env->pteh);
+@@ -649,6 +888,13 @@ void cpu_load_tlb(CPUSH4State * env)
+     entry->wt   = (uint8_t)cpu_ptel_wt(env->ptel);
+     entry->sa   = (uint8_t)cpu_ptea_sa(env->ptea);
+     entry->tc   = (uint8_t)cpu_ptea_tc(env->ptea);
++
++    if (entry->v) {
++        shadow_put(env, entry);
++    }
++    if (old.v && !shadow_holds(&old)) {
++        cpu_sh4_flush_tlb_entry(env, &old);
++    }
+ }
+ 
+ /*
+@@ -699,7 +945,7 @@ void cpu_sh4_invalidate_tlb(CPUSH4State *s)
+         entry->v = 0;
+     }
+ 
+-    tlb_flush(env_cpu(s));
++    cpu_sh4_shadow_clear(s);
+ }
+ 
+ uint32_t cpu_sh4_read_mmaped_itlb_addr(CPUSH4State *s,
+@@ -788,6 +1034,7 @@ uint32_t cpu_sh4_read_mmaped_utlb_addr(CPUSH4State *s,
+     tlb_t * entry = &s->utlb[index];
+ 
+     increment_urc(s); /* per utlb access */
++    shadow_scan(s, index);
+ 
+     return (entry->vpn  << 10) |
+            (entry->v    <<  8) |
+@@ -808,6 +1055,8 @@ void cpu_sh4_write_mmaped_utlb_addr(CPUSH4State *s, hwaddr addr,
+         int i;
+         tlb_t * utlb_match_entry = NULL;
+ 
++        cpu_sh4_shadow_clear(s);
++
+         /* search UTLB */
+         for (i = 0; i < UTLB_SIZE; i++) {
+             tlb_t * entry = &s->utlb[i];
+@@ -857,11 +1106,15 @@ void cpu_sh4_write_mmaped_utlb_addr(CPUSH4State *s, hwaddr addr,
+         if (entry->v) {
+             /* Overwriting valid entry in utlb. */
+             cpu_sh4_flush_tlb_entry(s, entry);
++            shadow_drop(s, entry->vpn, shadow_space(entry), entry->sz);
+         }
+         entry->asid = asid;
+         entry->vpn = vpn;
+         entry->d = d;
+         entry->v = v;
++        if (index == 0 && !v) {
++            shadow_drop_windows(s);
++        }
+         increment_urc(s);
+     }
+ }
+@@ -874,6 +1127,7 @@ uint32_t cpu_sh4_read_mmaped_utlb_data(CPUSH4State *s,
+     tlb_t * entry = &s->utlb[index];
+ 
+     increment_urc(s); /* per utlb access */
++    cpu_sh4_shadow_clear(s);
+ 
+     if (array == 0) {
+         /* ITLB Data Array 1 */
+@@ -900,6 +1154,8 @@ void cpu_sh4_write_mmaped_utlb_data(CPUSH4State *s, hwaddr addr,
+     int index = (addr & 0x00003f00) >> 8;
+     tlb_t * entry = &s->utlb[index];
+ 
++    cpu_sh4_shadow_clear(s);
++
+     increment_urc(s); /* per utlb access */
+ 
+     if (array == 0) {

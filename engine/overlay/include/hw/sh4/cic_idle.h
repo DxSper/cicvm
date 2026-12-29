@@ -11,7 +11,8 @@ extern CicStats cic_stats;
 
 /* TRAPA hook. True: put the vCPU to sleep until the next interrupt. */
 bool cic_idle_trap(CPUArchState *env, uint32_t tra);
-/* The guest is doing something other than idling. */
+/* The guest takes an interrupt. */
 void cic_idle_busy(void);
+void cic_idle_reset(void);
 
 #endif

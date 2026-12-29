@@ -16,20 +16,25 @@ The engine is QEMU 11.1.2 for SH-4 with a CIC board. `engine/overlay` holds new 
 | `0010-windows-socket-close` | on Windows, closing a connection really closes it |
 | `0011-fpu-disabled` | `fschg`, `frchg` and `fpchg` respect a disabled FPU, or they change the registers of another thread |
 | `0012-fldi-double` | `fldi0` and `fldi1` run in double precision too, as `cosf(0)` of the CIC's `libm` needs: `io-display` died when a program set the hue of a layer |
+| `0013-second-level-tlb` | a larger TLB behind the 64 entries of the processor |
 
 ## What makes it fast
 
 **Address spaces.** QNX passes messages between processes, so it switches address space thousands of times a second. QEMU drops its host translation tables on each switch. Here the tables of recent address spaces are set aside and swapped back in. Translated code does not depend on the address space, so it is never duplicated. One address can lead to a different page in each set of tables, so a page is marked as written by its physical address, not its virtual one.
 
-**Idle.** The CIC kernel has no sleep instruction: its idle thread loops on a kernel call. The processor sleeps after 100 uninterrupted passes. Sleeping at once would delay work that the kernel finishes from this loop.
+**TLB misses.** The processor holds 64 translations and the kernel refills them in software, about 55,000 times a second on a CIC that does nothing. 99.8 % of these refills load a translation the kernel has already loaded and not changed since. The engine remembers them and answers the miss itself, which leaves about 100 refills a second.
+
+The difficulty is to forget them in time, because the kernel only clears what it finds in the 64 entries. The engine recognises its two clearing loops by their code and reads the range or the address space from the registers. Anything else that looks at the TLB empties the memory. The ten windows through which the kernel copies between processes are forgotten each time it has used them all.
+
+**Idle.** The CIC kernel has no sleep instruction: its idle thread loops on a kernel call. The processor sleeps after 8 uninterrupted passes, and never before the first interrupt. Sleeping at once would delay work that the kernel finishes from this loop.
 
 `cicvm warp on` skips idle time instead of sleeping through it. The guest's clock then runs ahead of real time.
 
-`cicvm stats` prints counters for both.
+`cicvm stats` prints counters for all three.
 
 ## Starting the CIC
 
-Some CIC programs have deadlines at start-up, and a slow or busy computer misses them. cicvm therefore boots with `-icount`: the guest's clock follows the instructions it executes, so the start is the same on every computer. The VM is then saved and resumed in an engine that follows real time.
+Some CIC programs have deadlines at start-up, and a slow or busy computer misses them. cicvm therefore boots with `-icount`: the guest's clock follows the instructions it executes, so the start is the same on every computer. The VM is then saved and resumed in an engine that follows real time. The snapshot carries the time of its clock, because the timers of the CIC expire at a time of that clock.
 
 `HmiMain` also has a race at start-up. A high-priority thread spins until another one has finished an initialisation, and so keeps it from running: the CIC hangs for good. cicvm boots again when this happens.
 

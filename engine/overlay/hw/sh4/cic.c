@@ -40,6 +40,7 @@
 #endif
 #include "cic.h"
 #include "hw/sh4/cic_snap.h"
+#include "hw/sh4/cic_idle.h"
 
 #define RAM_BASE   0x08000000
 
@@ -500,7 +501,7 @@ static void asid_slots_clear(CPUSH4State *env)
     env->slot_clock = 0;
     memset(env->slot_asid, 0, sizeof(env->slot_asid));
     memset(env->slot_used, 0, sizeof(env->slot_used));
-    tlb_flush(CPU(cic.cpu));
+    cpu_sh4_shadow_clear(env);
 }
 
 static void cic_board_snap(CicSnapIO *io, void *opaque)
@@ -537,6 +538,7 @@ static void main_cpu_reset(void *opaque)
     s->cpu->env.pc = s->vector;
     asid_slots_clear(&s->cpu->env);
     hc_this = hc_buf = 0;
+    cic_idle_reset();
 }
 
 static void cic_init(MachineState *machine)
