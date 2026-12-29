@@ -20,7 +20,7 @@ from pathlib import Path
 from . import __version__
 from .car import DEVICES, GET, KEYS, KNOB, ROTATION, SET, STATUS
 from .client import DEFAULT_PORT, ApiError, Client
-from .paths import Paths, SetupError
+from .paths import VM_NAME, Paths, SetupError
 from .phone import ANDROID_AUTO
 from .storage import EEPROM_SIZE
 from .trace import PORT, Status, listen, statuses
@@ -272,47 +272,78 @@ def wait(vm: Client, args) -> int:
     return NO_MATCH if line is None else 0
 
 
-def play(vm: Client, args) -> int:
-    """Run a script whose lines are cicvm commands, until one fails."""
+def parse_script(vm: Client, args) -> list[tuple[int, str, float | argparse.Namespace]]:
+    """Parse every command before contacting the service or acting on a VM."""
     steps = []
     commands = parser()
-    for number, text in enumerate(Path(args.file).read_text("utf-8-sig").splitlines(), 1):
+    commands.set_defaults(vm=vm.vm, agent=vm.agent, json=args.json)
+    source = sys.stdin.read().removeprefix("\ufeff") if args.file == "-" else Path(args.file).read_text("utf-8-sig")
+    for number, text in enumerate(source.splitlines(), 1):
         try:
             words = shlex.split(text, comments=True)
             if words[:1] == ["sleep"]:
                 if len(words) != 2:
                     raise ValueError("sleep takes one duration")
-                steps.append((text, duration(words[1])))
+                steps.append((number, text, duration(words[1])))
             elif words:
-                step = commands.parse_args((["--json"] if args.json else []) + words)
+                step = commands.parse_args(words)
                 if step.action in (serve, setup, play):
                     raise ValueError(f"{words[0]} cannot be part of a script")
-                steps.append((text, step))
-        except (ValueError, IndexError, SystemExit) as e:
+                if not VM_NAME.fullmatch(step.vm):
+                    raise ValueError(f"invalid VM name {step.vm!r}")
+                if step.action is wait:
+                    re.compile(step.pattern)
+                if step.action is log and step.grep:
+                    re.compile(step.grep)
+                steps.append((number, text, step))
+        except (ValueError, IndexError, SystemExit, re.error) as e:
             reason = "" if isinstance(e, SystemExit) else f" ({e})"     # argparse has printed it
             raise ValueError(f"{args.file}:{number}: {text.strip()}{reason}") from None
-    offset = 0
-    if any(not isinstance(s, float) and s.action is wait and s.start is None for _, s in steps):
+    return steps
+
+
+def play(vm: Client, args) -> int:
+    """Run a script whose lines are cicvm commands, until one fails."""
+    steps = parse_script(vm, args)
+    commands = [s for _, _, s in steps if not isinstance(s, float)]
+    if args.check:
+        names = list(dict.fromkeys(s.vm for s in commands))
+        emit(args, {"steps": len(steps), "vms": names}, f"{len(steps)} steps checked")
+        return 0
+    if any(needs_service(s.action) for s in commands):
+        vm.ensure_service()
+    # Capture each cursor before any step can produce output, even on a different VM.
+    offsets = {}
+    for s in commands:
+        if s.action is not wait or s.start is not None or s.vm in offsets:
+            continue
         try:
-            offset = vm.status().get("log", 0)
+            offsets[s.vm] = Client(s.vm, s.agent, vm.port).status().get("log", 0)
         except ApiError as e:
             if e.status != 404:       # the script may start the VM itself
                 raise
-    for text, step in steps:
+            offsets[s.vm] = 0
+    for number, text, step in steps:
         if not args.json:
             print(f"> {text.strip()}", flush=True)
         if isinstance(step, float):
             time.sleep(step)
             continue
-        waits = step.action is wait
-        if waits and step.start is None:        # not to miss what an earlier step has just caused
-            step.start = offset
-        if status := step.action(vm, step):
+        target = Client(step.vm, step.agent, vm.port)
+        if step.action is wait and step.start is None:
+            step.start = offsets[step.vm]
+        try:
+            status = step.action(target, step)
+        except (ApiError, OSError, HTTPException, ValueError, SetupError, re.error):
+            print(f"{args.file}:{number}: {step.vm} failed", file=sys.stderr)
+            raise
+        if status:
+            print(f"{args.file}:{number}: {step.vm} exited with status {status}", file=sys.stderr)
             return status
-        if waits:
-            offset = step.start
+        if step.action is wait:
+            offsets[step.vm] = step.start
         elif step.action in (down, reboot):
-            offset = 0
+            offsets[step.vm] = 0
     return 0
 
 
@@ -721,7 +752,8 @@ def parser() -> argparse.ArgumentParser:
                    help="accepted difference of colour, 0 to 255")
     c.add_argument("-t", "--timeout", type=duration, default=10, metavar="S")
     c = add(commands, "play", play, "run a script whose lines are cicvm commands, until one fails")
-    c.add_argument("file")
+    c.add_argument("file", help="UTF-8 script, or - for standard input")
+    c.add_argument("--check", action="store_true", help="check the script syntax without running it")
     c = add(commands, "video", video, "record what the CIC sends to its video decoder, until it stops or Ctrl+C")
     c.add_argument("file", nargs="?", default="video.h264")
     c.add_argument("-t", "--timeout", type=float, default=60, metavar="S", help="how long to wait for a picture")
@@ -818,6 +850,10 @@ def parser() -> argparse.ArgumentParser:
     return root
 
 
+def needs_service(action) -> bool:
+    return action not in (quit_service, record, snap_prune, play)
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
@@ -826,7 +862,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.action in (serve, setup):
             return args.action(args)
-        if args.action not in (quit_service, record, snap_prune):
+        if needs_service(args.action):
             vm.ensure_service()
         return args.action(vm, args) or 0
     except ApiError as e:

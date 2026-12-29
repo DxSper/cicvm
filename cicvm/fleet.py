@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import contextlib
 import itertools
-import re
 import threading
 import time
 from collections import deque
 
-from .paths import Paths
+from .paths import VM_NAME, Paths
 from .vm import VM, VMError
 
-VM_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 HISTORY = 500
 
 

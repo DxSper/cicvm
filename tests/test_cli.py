@@ -1,4 +1,5 @@
 import json
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -32,9 +33,70 @@ def test_a_script_waits_from_where_the_last_wait_ended(vm, tmp_path):
     assert vm.calls == ["menu", ("a b", 100), ("c", 150)]
 
 
+def test_play_routes_each_step_to_its_own_vm_and_agent(vm, tmp_path, monkeypatch):
+    script = tmp_path / "commands"
+    script.write_text("key menu\n-n right --agent helper key push\n--vm right key back\nkey up")
+    monkeypatch.setattr(Client, "press", lambda self, key, hold: vm.calls.append((self.vm, self.agent, key)))
+    assert cli.main(["-n", "left", "--agent", "lead", "play", str(script)]) == 0
+    assert vm.calls == [("left", "lead", "menu"), ("right", "helper", "push"),
+                        ("right", "lead", "back"), ("left", "lead", "up")]
+
+
+def test_each_vm_has_an_independent_log_cursor_before_any_key_is_sent(vm, tmp_path, monkeypatch):
+    def status(self):
+        assert not vm.calls
+        return {"log": {"red": 100, "blue": 900}[self.vm]}
+
+    def wait(self, pattern, start, timeout):
+        vm.calls.append((self.vm, start))
+        return "line", start + 5
+
+    monkeypatch.setattr(Client, "status", status)
+    monkeypatch.setattr(Client, "wait", wait)
+    monkeypatch.setattr(Client, "reboot", lambda self: vm.calls.append(self.vm))
+    text = ("-n blue key push\n-n red wait first\n-n blue wait ready\n-n red reboot\n"
+            "-n blue --agent next wait second\n-n red wait ready\n")
+    assert play(tmp_path, text) == 0
+    assert vm.calls == ["push", ("red", 100), ("blue", 900), "red", ("blue", 905), ("red", 0)]
+
+
+def test_check_reads_stdin_and_never_starts_the_service(vm, monkeypatch, capsys):
+    monkeypatch.setattr(Client, "ensure_service", Mock(side_effect=AssertionError("started the service")))
+    monkeypatch.setattr(cli.sys, "stdin", StringIO("\ufeff# example\nkey up\nsleep 0\n-n two wait ok\n"))
+    assert cli.main(["-n", "one", "--json", "play", "--check", "-"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"steps": 3, "vms": ["one", "two"]}
+    assert not vm.calls
+
+
+@pytest.mark.parametrize("line", ["-n Bad_Name key back", "wait '[broken'", "log -g '('"])
+def test_bad_script_does_not_even_start_a_service(vm, tmp_path, monkeypatch, line):
+    monkeypatch.setattr(Client, "ensure_service", Mock(side_effect=AssertionError("started the service")))
+    assert play(tmp_path, f"key menu\n{line}") == cli.FAILED
+    assert not vm.calls
+
+
 def test_a_script_stops_at_the_first_failure(vm, tmp_path):
     assert play(tmp_path, "wait never\nkey menu\n") == cli.NO_MATCH
     assert vm.calls == [("never", 100)]
+
+
+def test_play_reports_the_vm_and_line_and_preserves_a_guest_exit_code(vm, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(Client, "run", lambda self, command, timeout: ("failed\n", 17))
+    assert play(tmp_path, "# setup\n\n-n other sh 'exit 17'\nkey back") == 17
+    assert "script:3: other exited with status 17" in capsys.readouterr().err
+    assert not vm.calls
+
+
+def test_play_preserves_the_original_api_failure(vm, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(Client, "press", Mock(side_effect=ApiError(409, {"error": "VM is busy"})))
+    assert play(tmp_path, "# setup\n-n small key back\n") == cli.FAILED
+    err = capsys.readouterr().err
+    assert "script:2: small failed" in err and "VM is busy" in err
+
+
+def test_explicit_wait_position_advances_only_that_vm(vm, tmp_path):
+    assert play(tmp_path, "-n red wait first --from 5\n-n blue wait normal\n-n red wait second") == 0
+    assert vm.calls == [("first", 5), ("normal", 100), ("second", 55)]
 
 
 def test_play_can_start_a_new_vm_and_wait_from_byte_zero(vm, tmp_path, monkeypatch):

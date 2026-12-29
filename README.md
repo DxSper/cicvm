@@ -70,7 +70,7 @@ The first `up` boots the CIC, which takes one to three minutes. If several VMs s
 | `changes` | what an installer changed in the flash, hard disk and EEPROM |
 | `log` `wait` | system log: read, follow, wait for a line |
 | `shot` `key` `turn` `volume` | display and controls |
-| `play` `expect` | run a file of commands, wait until the display looks like a picture |
+| `play` `expect` | [check or run a script on one or more VMs](docs/agents.md#compare-two-vms), compare the display with a picture |
 | `car` | speed, range, consumption |
 | `record` `replay` `mirror` | messages of a real car: record, play, or follow live |
 | `most` `listen` | send any other message of the car, watch both directions |

@@ -12,6 +12,7 @@ from pathlib import Path
 from . import __version__
 
 PACKAGE = Path(__file__).resolve().parent
+VM_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 ENGINE_EXE = "qemu-system-sh4.exe" if os.name == "nt" else "qemu-system-sh4"
 ENGINE_STAMP = "VERSION"
 INSTALLING = ".cicvm-installing"

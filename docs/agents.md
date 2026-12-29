@@ -14,6 +14,7 @@ Everything goes through one local service on `127.0.0.1:7785`. The CLI, the inte
 - `--json`, before the command, prints JSON.
 - `cicvm --json setup DIR` returns a single report with `ready` and `problems`, even when it first downloads the engine.
 - `CICVM_VM` selects the VM and `CICVM_AGENT` names you in the activity log.
+- Commands launched together on the same home and port share one service startup. `cicvm quit` stops every VM and waits for the service to release its port.
 - One operation runs at a time on each VM; others wait up to 30 seconds. Give each agent its own VM.
 - `cicvm pause` freezes a VM and its clock, and it then uses no processor. Any operation on it, `resume` included, lets it run again. Reading the log or the display does not.
 
@@ -96,7 +97,7 @@ cicvm wait 'pattern' --from $offset -t 30
 
 ## A script for the display
 
-`cicvm play FILE` runs a file whose lines are cicvm commands, and stops at the first one that fails with its exit status:
+`cicvm play FILE` runs a UTF-8 file of cicvm commands in order. It stops at the first failure, reports the VM and line number on standard error and returns the failing step's exit status.
 
 ```
 # open the menu and check that it looks as before
@@ -108,9 +109,26 @@ sh 'test -f /mnt/HBpersistence/app/start.sh'
 ```
 
 - `sleep` is the only extra word. `#` starts a comment.
-- A script can start with `up` even when the VM does not exist yet. A `wait` sees lines since the previous `wait` or the start of the script. After a reboot, it searches the new log from the beginning.
-- The whole file is checked before the first line runs.
+- A script can start with `up` even when the VM does not exist yet. Each VM has its own log position. A `wait` sees lines since the previous `wait` on that VM or the start of the script. After `reboot` or `down` it searches that VM's new log from the beginning.
+- `cicvm play --check FILE` checks the syntax of every line without starting the service or executing commands. Use `cicvm --json play --check FILE` for the step count and the list of VM names. Files used by individual commands and the state of each VM are checked at execution time.
+- `cicvm play -` reads the script from standard input. The same syntax check runs before the first command.
 - `expect` waits up to 10 seconds for the display to look like a picture taken by `shot`. Use `-t 0` for one comparison. A `--region X,Y,W,H` must fit inside both pictures. Pictures that move, such as a highlight fading in, need some `--tolerance`.
+
+### Compare two VMs
+
+Save these lines as `pair.txt` and run `cicvm -n left --agent lead play pair.txt`. A leading `-n` or `--agent` applies only to its own line. The final `shot` uses `left` and `lead` again.
+
+```text
+up
+-n right up
+car --range 230
+-n right --agent helper car --range 640
+-n right key menu
+key menu
+sleep 2
+-n right shot right.png
+shot left.png
+```
 
 ## From Python
 
