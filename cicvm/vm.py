@@ -193,7 +193,7 @@ class VM:
 
     def _create_ready(self, ready: Path) -> None:
         with self._kept("disk") as blank:
-            blank.write_bytes(disk.build())
+            disk.write(blank)
             self._boot(disk_image=blank)
             self._baseline = self._storage()
             self._write_snapshot(ready)
@@ -588,6 +588,9 @@ class VM:
             image = source
             if source.is_dir():
                 image = self.rundir / "stick.img"
+                if image == self.last_image:
+                    # Keep the last stick readable if the new one cannot be mounted.
+                    image = self.rundir / "stick2.img"
                 fat.build(source, image)
             elif source.suffix.lower() not in IMAGE_SUFFIXES or not source.is_file():
                 raise VMError(f"neither a folder nor a disk image: {source}")
@@ -701,8 +704,8 @@ class VM:
             self._require()
             size, folder = self._copy_size(source)
             if folder or size > transfer.RECEIVE_LIMIT or not transfer.receive(self._shell, archive, path):
-                archive.touch()
-                os.truncate(archive, size * 2 + COPY_ROOM)
+                with archive.open("wb") as stream:
+                    disk.size_image(stream, size * 2 + COPY_ROOM)
                 self._tar("-ch", archive, path.parent, path.name)
             copied = archive.parent / "files" / path.name
             with tarfile.open(archive) as tar:

@@ -5,9 +5,14 @@ Nothing is mounted, so no administrator rights are needed.
 
 from __future__ import annotations
 
+import shutil
 import struct
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
+
+from . import disk
 
 SECTOR = 512
 PARTITION_START = 64            # sectors
@@ -33,9 +38,11 @@ def _checksum(short: bytes) -> int:
 
 
 class _Writer:
-    """A FAT16 volume in one partition, built in memory."""
+    """Write the file data first, then fill in the FAT and root directory."""
 
-    def __init__(self, size: int):
+    def __init__(self, size: int, stream: BinaryIO, image: Path):
+        self.stream = stream
+        self.exclude = {Path(stream.name), image}
         self.sectors = size // SECTOR
         volume = self.sectors - PARTITION_START
         self.root_sectors = ROOT_ENTRIES * 32 // SECTOR
@@ -47,47 +54,61 @@ class _Writer:
         self.clusters = (volume - self.data_start) // self.per_cluster
         self.cluster_size = self.per_cluster * SECTOR
         self.fat = [0xFFF8, 0xFFFF]
-        self.data = bytearray()
 
-    def store(self, content: bytes) -> int:
-        """Write a chain and return its first cluster (0 for an empty file)."""
-        count = -(-len(content) // self.cluster_size)
+    def allocate(self, size: int) -> int:
+        """Allocate a chain and seek to its first cluster (0 for an empty file)."""
+        count = -(-size // self.cluster_size)
         if not count:
             return 0
         first = len(self.fat)
         if first + count > self.clusters + 2:
             raise FatError("the folder does not fit in a FAT16 image")
-        self.fat += [*range(first + 1, first + count), 0xFFFF]
-        self.data += content.ljust(count * self.cluster_size, b"\0")
+        self.fat.extend(range(first + 1, first + count))
+        self.fat.append(0xFFFF)
+        offset = (PARTITION_START + self.data_start) * SECTOR + (first - 2) * self.cluster_size
+        if first == 2:
+            self.stream.seek(offset)
+        else:
+            self.stream.write(bytes(offset - self.stream.tell()))
         return first
 
     def directory(self, folder: Path) -> bytes:
         """The entries of `folder`, once everything in it is stored."""
         used: set[bytes] = set()
-        entries = b""
+        suffixes: dict[tuple[str, str], int] = {}
+        entries = bytearray()
         for path in sorted(folder.iterdir()):
-            short = self._short_name(path.name, used)
+            if path in self.exclude:
+                continue
+            short = self._short_name(path.name, used, suffixes)
             if path.is_dir():
                 start, size, kind = self._subdirectory(path), 0, DIRECTORY
             else:
-                content = path.read_bytes()
-                start, size, kind = self.store(content), len(content), ARCHIVE
+                size = path.stat().st_size
+                start, kind = self.allocate(size), ARCHIVE
+                position = self.stream.tell()
+                with path.open("rb") as source:
+                    shutil.copyfileobj(source, self.stream, min(size + 1, 1 << 20))
+                if self.stream.tell() - position != size:
+                    raise FatError(f"file changed size while copying: {path}")
             entries += self._long_name(path.name, short) + self._entry(short, kind, start, size)
-        return entries
+        return bytes(entries)
 
     def _subdirectory(self, folder: Path) -> int:
         body = self.directory(folder)
         # ".." would need the parent, stored later. QNX resolves it without the entry.
-        first = len(self.fat)
+        first = self.allocate(64 + len(body))
         dots = self._entry(b".          ", DIRECTORY, first, 0) + self._entry(b"..         ", DIRECTORY, 0, 0)
-        return self.store(dots + body)
+        self.stream.write(dots)
+        self.stream.write(body)
+        return first
 
     @staticmethod
     def _entry(short: bytes, kind: int, start: int, size: int) -> bytes:
         return struct.pack("<11sB14xHI", short, kind, start, size)
 
     @staticmethod
-    def _short_name(name: str, used: set[bytes]) -> bytes:
+    def _short_name(name: str, used: set[bytes], suffixes: dict[tuple[str, str], int]) -> bytes:
         def clean(text: str) -> str:
             return "".join(c if c.isascii() and (c.isalnum() or c in "$%'-_@~`!(){}^#&") else "_"
                            for c in text.upper())
@@ -96,12 +117,16 @@ class _Writer:
         if not dot or not base:
             base, extension = name, ""
         base, extension = clean(base), clean(extension)[:3].ljust(3)
-        for n in range(1_000_000):
-            tail = f"~{n}" if n else ""
+        if len(base) <= 8 and (encoded := (base.ljust(8) + extension).encode("ascii")) not in used:
+            used.add(encoded)
+            return encoded
+        # All names with the same first six characters and extension try the same numbered aliases.
+        key = base[:6], extension
+        for n in range(suffixes.get(key, 1), 1_000_000):
+            tail = f"~{n}"
             short = (base[:8 - len(tail)] + tail).ljust(8) + extension
-            if n == 0 and len(base) > 8:
-                continue
             if (encoded := short.encode("ascii")) not in used:
+                suffixes[key] = n + 1
                 used.add(encoded)
                 return encoded
         raise FatError(f"too many names like {name}")
@@ -120,7 +145,7 @@ class _Writer:
                                        _checksum(short), part[10:22], 0, part[22:]))
         return b"".join(reversed(entries))
 
-    def image(self, root: bytes) -> bytes:
+    def finish(self, root: bytes) -> None:
         root = struct.pack("<11sB20x", LABEL, VOLUME) + root
         if len(root) > ROOT_ENTRIES * 32:
             raise FatError("too many files at the top of the folder")
@@ -132,26 +157,35 @@ class _Writer:
         partition = struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", 0x06, b"\xfe\xff\xff",
                                 PARTITION_START, volume)
         table = struct.pack(f"<{len(self.fat)}H", *self.fat).ljust(self.fat_sectors * SECTOR, b"\0")
-        return b"".join((
+        self.stream.seek(0)
+        self.stream.writelines((
             b"\0" * 446, partition, b"\0" * 48, b"\x55\xaa",
             b"\0" * (PARTITION_START - 1) * SECTOR, boot, table, table,
-            root.ljust(self.root_sectors * SECTOR, b"\0"), self.data,
-        )).ljust(self.sectors * SECTOR, b"\0")
+            root.ljust(self.root_sectors * SECTOR, b"\0"),
+        ))
 
 
 def build(folder: Path, image: Path) -> None:
     """Write the contents of `folder` as a FAT16 disk image."""
-    folder = Path(folder)
+    folder, image = Path(folder).resolve(), Path(image).resolve()
     if not folder.is_dir():
         raise FatError(f"not a folder: {folder}")
-    content = sum(p.stat().st_size for p in folder.rglob("*") if p.is_file())
+    content = sum(p.stat().st_size for p in folder.rglob("*") if p != image and p.is_file())
     size = MIN_IMAGE
     while size < content * 5 // 4 + (8 << 20):
         size *= 2
     if size > MAX_IMAGE:
         raise FatError("the folder does not fit in a FAT16 image")
-    writer = _Writer(size)
-    Path(image).write_bytes(writer.image(writer.directory(folder)))
+    output = tempfile.NamedTemporaryFile(dir=image.parent, prefix=".cicvm-", delete=False)
+    partial = Path(output.name)
+    try:
+        with output:
+            disk.size_image(output, size)
+            writer = _Writer(size, output, image)
+            writer.finish(writer.directory(folder))
+        partial.replace(image)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)

@@ -1,8 +1,19 @@
+import hashlib
 import struct
 
 from cicvm import disk
 
 SUPERBLOCK = struct.Struct("<IIQIIIHH16s6I")
+
+
+def test_disk_written_directly_matches_the_previous_image(tmp_path):
+    image = tmp_path / "empty.img"
+    image.write_bytes(b"old contents")
+    disk.write(image)
+    assert image.stat().st_size == disk.SIZE_MB << 20
+    with image.open("rb") as stream:
+        result = hashlib.file_digest(stream, "sha256").hexdigest()
+    assert result == "859592a41bede9793355d6062a706bd0ec613f63bb11df2e1b12e13778f679a3"
 
 
 def test_partitions_follow_each_other_and_fit():

@@ -5,7 +5,11 @@ The format is described in the Linux sources, `include/linux/qnx6_fs.h`.
 
 from __future__ import annotations
 
+import os
 import struct
+from collections.abc import Iterator
+from pathlib import Path
+from typing import BinaryIO
 
 SIZE_MB = 128
 SECTOR = 512
@@ -23,6 +27,21 @@ NONE = 0xFFFFFFFF
 INODE = 128                             # bytes
 IN_USE = 1
 BLOCKS_PER_INODE = 8
+
+
+def size_image(stream: BinaryIO, size: int) -> None:
+    """Set the capacity of a new, empty disk image. Leave unused space unallocated where possible."""
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+        returned = ctypes.c_ulong()
+        # FSCTL_SET_SPARSE is optional. Volumes without sparse files still get the same bytes.
+        ctypes.windll.kernel32.DeviceIoControl(handle, 0x900C4, None, 0, None, 0, ctypes.byref(returned), None)
+    stream.seek(size - 1)
+    stream.write(b"\0")
+    stream.seek(0)
 
 
 def _crc(data: bytes) -> int:
@@ -49,9 +68,9 @@ def _entry(inode: int, name: bytes) -> bytes:
     return struct.pack("<IB27s", inode, len(name), name)
 
 
-def _filesystem(image: memoryview, volume: int) -> None:
+def _filesystem(size: int, volume: int) -> Iterator[tuple[int, bytes]]:
     """Block 0 on: the block bitmap, the table of pointers to the inodes, the inodes, the directories."""
-    count = (len(image) - BLOCKS - (BLOCKS - SUPERBLOCK)) // BLOCK // 32 * 32
+    count = (size - BLOCKS - (BLOCKS - SUPERBLOCK)) // BLOCK // 32 * 32
     inodes = -(-count // BLOCKS_PER_INODE // 8) * 8
     bitmap_blocks = -(-count // (8 * BLOCK))
     inode_blocks = -(-inodes * INODE // BLOCK)
@@ -63,19 +82,18 @@ def _filesystem(image: memoryview, volume: int) -> None:
     boot = root + 1
     used = boot + 1
 
-    def block(number: int, data: bytes) -> None:
-        start = BLOCKS + number * BLOCK
-        image[start:start + len(data)] = data
+    def block(number: int, data: bytes) -> tuple[int, bytes]:
+        return BLOCKS + number * BLOCK, data
 
     bits = (1 << used) - 1 | (1 << bitmap_blocks * 8 * BLOCK) - (1 << count)    # the ones past the end are taken
-    block(0, bits.to_bytes(bitmap_blocks * BLOCK, "little"))
+    yield block(0, bits.to_bytes(bitmap_blocks * BLOCK, "little"))
     pointers = list(range(first_inode, end))
     pointers += [NONE] * (table_blocks * BLOCK // 4 - len(pointers))
-    block(table, struct.pack(f"<{len(pointers)}I", *pointers))
+    yield block(table, struct.pack(f"<{len(pointers)}I", *pointers))
     # The driver protects the second inode, which is for .boot: without it, the first file could not be deleted.
-    block(first_inode, _inode(0o40775, 3, root) + _inode(0o40700, 2, boot))
-    block(root, _entry(1, b".") + _entry(1, b"..") + _entry(2, b".boot"))
-    block(boot, _entry(2, b".") + _entry(1, b".."))
+    yield block(first_inode, _inode(0o40775, 3, root) + _inode(0o40700, 2, boot))
+    yield block(root, _entry(1, b".") + _entry(1, b"..") + _entry(2, b".boot"))
+    yield block(boot, _entry(2, b".") + _entry(1, b".."))
 
     body = struct.pack("<QIIIHH16s6I", 1, 0, 0, 0x100, 4, 3, volume.to_bytes(16, "little"),
                        BLOCK, inodes, inodes - 2, count, count - used, 1)
@@ -84,7 +102,7 @@ def _filesystem(image: memoryview, volume: int) -> None:
     body = body.ljust(SECTOR - 8, b"\0")
     superblock = struct.pack("<II", MAGIC, _crc(body)) + body
     for start in (SUPERBLOCK, BLOCKS + count * BLOCK):
-        image[start:start + SECTOR] = superblock
+        yield start, superblock
 
 
 def _table(*entries: tuple[int, int, int]) -> bytes:
@@ -114,12 +132,27 @@ def partitions() -> tuple[dict[int, bytes], list[tuple[int, int]]]:
     return sectors, found
 
 
-def build() -> bytearray:
-    image = bytearray(SIZE_MB << 20)
+def _regions() -> Iterator[tuple[int, bytes]]:
+    """Only the populated regions of the initial disk, with their byte offsets."""
     sectors, found = partitions()
     for number, data in sectors.items():
-        image[number * SECTOR:(number + 1) * SECTOR] = data
-    with memoryview(image) as view:
-        for volume, (first, size) in enumerate(found[1:], 1):
-            _filesystem(view[first * SECTOR:(first + size) * SECTOR], volume)
+        yield number * SECTOR, data
+    for volume, (first, size) in enumerate(found[1:], 1):
+        for offset, data in _filesystem(size * SECTOR, volume):
+            yield first * SECTOR + offset, data
+
+
+def write(path: Path) -> None:
+    """Create the initial disk directly on the host without allocating 128 MiB of RAM."""
+    with path.open("wb") as stream:
+        size_image(stream, SIZE_MB << 20)
+        for offset, data in _regions():
+            stream.seek(offset)
+            stream.write(data)
+
+
+def build() -> bytearray:
+    image = bytearray(SIZE_MB << 20)
+    for offset, data in _regions():
+        image[offset:offset + len(data)] = data
     return image

@@ -66,6 +66,8 @@ Short transfers use the serial port and a compressed tar archive. The CIC checks
 - To test an installer, use a stick: it is what the car will see.
 - Quote Windows image paths containing spaces. On Windows, cicvm uses the short file name for an image with accents if the engine needs it. If that volume has no short names, use a folder or an ASCII path.
 - `usb plug --usb0` refuses to replace an existing file or live link. Unplug removes the temporary link only if it still points at that stick.
+- Building a stick streams the folder to disk and replaces the image only after the copy succeeds. A failed mount leaves the last unplugged stick available to `usb get`.
+- Empty parts of generated images use sparse storage where supported. The CIC still sees the full capacity. Leave room on the host for the data the CIC will write.
 
 ## What did my installer change?
 

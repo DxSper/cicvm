@@ -382,6 +382,23 @@ def test_a_rejected_image_never_waits_for_a_mount(running, tmp_path):
     assert running.stick is None
 
 
+def test_failed_folder_mount_keeps_the_last_usb_results(running, tmp_path, monkeypatch):
+    source = tmp_path / "input"
+    source.mkdir()
+    running.rundir.mkdir(parents=True, exist_ok=True)
+    running._paths = Mock(return_value=set())
+    running._shell.run.return_value = "", 0
+    running._new_path = Mock(side_effect=["/mnt/umass0", VMError("mount failed")])
+    monkeypatch.setattr(vm_module.fat, "build", lambda folder, image: image.write_bytes(b"fresh"))
+    running.plug(source)
+    running.unplug()
+    running.last_image.write_bytes(b"installation results")
+    with pytest.raises(VMError, match="mount failed"):
+        running.plug(source)
+    assert running.last_image.read_bytes() == b"installation results"
+    assert running.stick is None
+
+
 def test_device_failure_releases_the_image(running, tmp_path):
     image = tmp_path / "usb.img"
     image.write_bytes(b"image")
