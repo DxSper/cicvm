@@ -76,7 +76,7 @@ class Acceptance:
             return True
         finally:
             for clean in (lambda: self.vm.delete_snapshot(self.snapshot), self.vm.stop):
-                with contextlib.suppress(ApiError):
+                with contextlib.suppress(ApiError, OSError):
                     clean()
 
     def sh(self, command: str, status: int = 0) -> str:

@@ -13,7 +13,7 @@ import psutil
 
 from .loopback import connect
 
-BUSY = 0.9                      # host load above which VMs, of low priority, wait
+BUSY = 0.9                      # host load above which a VM gets less than it needs
 INTERRUPT_TIME = 3              # s, for a command to end after Ctrl+C
 
 
@@ -148,10 +148,11 @@ class Gps(threading.Thread):
                         continue
                     if not data:
                         return
-                    tail = (tail + data)[-64:]
+                    tail += data
                     if self.RESET in tail:
-                        tail = b""
                         self._introduce(s)
+                        tail = b""
+                    tail = tail[-len(self.RESET):]
         except OSError:
             pass  # The VM stopped.
 

@@ -1,10 +1,11 @@
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from PIL import Image
 
 from cicvm import cli
-from cicvm.client import Client
+from cicvm.client import ApiError, Client
 
 
 @pytest.fixture
@@ -51,3 +52,52 @@ def test_expect_compares_a_region(vm, tmp_path, monkeypatch):
     assert cli.main(command) == cli.NO_MATCH
     assert cli.main([*command, "--tolerance", "9"]) == 0
     assert cli.main([*command, "--region", "1,0,7,4"]) == 0
+
+
+def test_install_unplugs_the_stick_of_a_failed_script(vm, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(Client, "plug", lambda self, path, usb0: vm.calls.append("plug") or {"mount": "/mnt/u"})
+    monkeypatch.setattr(Client, "run", lambda self, command, timeout: vm.calls.append(command) or ("no space\n", 3))
+    monkeypatch.setattr(Client, "unplug", lambda self: vm.calls.append("unplug"))
+    monkeypatch.setattr(Client, "changes", lambda self: {"added": ["/a"], "changed": [], "removed": [], "eeprom": []})
+    assert cli.main(["install", str(tmp_path)]) == cli.FAILED
+    assert not vm.calls
+    (tmp_path / "install.sh").touch()
+    assert cli.main(["install", str(tmp_path)]) == 3
+    assert vm.calls == ["plug", "ksh /mnt/u/install.sh /fs/usb0", "unplug"]
+    assert capsys.readouterr().out == "no space\n+ /a\n"
+
+
+def test_an_eeprom_file_must_be_whole(vm, tmp_path, monkeypatch):
+    monkeypatch.setattr(Client, "eeprom_write", lambda self, address, data: vm.calls.append((address, len(data))))
+    chip = tmp_path / "chip.bin"
+    chip.write_bytes(bytes(8191))
+    assert cli.main(["eeprom", "load", str(chip)]) == cli.FAILED
+    chip.write_bytes(bytes(8192))
+    assert cli.main(["eeprom", "load", str(chip)]) == 0
+    assert vm.calls == [(0, 8192)]
+
+
+@pytest.mark.parametrize("line", ["sleep inf", "sleep nan", "sleep -1", "expect a.png --tolerance 256"])
+def test_play_refuses_impossible_values(line, tmp_path, capsys):
+    script = tmp_path / "script"
+    script.write_text(line)
+    assert cli.main(["play", str(script)]) == cli.FAILED
+
+
+def test_a_recording_that_cannot_start_leaves_the_files_alone(tmp_path, monkeypatch):
+    video, trip = tmp_path / "video.h264", tmp_path / "trip.log"
+    video.write_bytes(b"before")
+    no_picture = Mock()
+    no_picture.video.return_value = failing(ApiError(503, {"error": "no picture"}))
+    with pytest.raises(ApiError):
+        cli.video(no_picture, SimpleNamespace(file=str(video), timeout=1, json=False))
+    assert video.read_bytes() == b"before"
+    monkeypatch.setattr(cli, "listen", lambda host, port: failing(ConnectionRefusedError()))
+    with pytest.raises(ConnectionRefusedError):
+        cli.record(None, SimpleNamespace(file=str(trip), host="h", port=1, all=True))
+    assert not trip.exists()
+
+
+def failing(error):
+    raise error
+    yield

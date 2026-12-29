@@ -147,7 +147,10 @@ class Video(threading.Thread):
     def watch(self) -> Viewer:
         with self._lock:
             viewer = Viewer(self, self._parameters + self._pictures if self._pictures else [])
-            self._viewers.append(viewer)
+            if self._closed.is_set():
+                viewer.put(None)
+            else:
+                self._viewers.append(viewer)
             return viewer
 
     def leave(self, viewer: Viewer) -> None:
@@ -172,6 +175,7 @@ class Video(threading.Thread):
         with contextlib.suppress(OSError):
             self._receive()
         self.cut()
+        self.close()        # nobody waits for a picture that cannot come
 
     def _receive(self) -> None:
         with connect(self._port) as s:

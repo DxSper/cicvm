@@ -57,6 +57,7 @@ nav a:hover { color: var(--accent); }
 main { display: grid; grid-template-rows: auto auto minmax(0, 1fr); gap: 14px; padding: 14px 18px 18px; min-width: 0; }
 main > header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 #state { color: var(--quiet); }
+#state:not(.failed) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; overflow-wrap: anywhere; }
 #state.failed { color: var(--bad); }
 .buttons { display: flex; gap: 6px; }
 #screen {

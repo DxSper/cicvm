@@ -219,8 +219,9 @@ class Car:
         self._messages += 1
 
     def close(self) -> None:
-        self._closed = True
-        self._socket.close()
+        with self._lock:        # not between the two messages of one gesture
+            self._closed = True
+            self._socket.close()
 
     def _send_message(self, block: int, instance: int, function: int, data: bytes) -> None:
         if len(data) > MAX_DATA:
@@ -233,10 +234,13 @@ class Car:
             self._note(True, (block, instance), function, STATUS, data)
 
     def _now(self) -> datetime:
-        return datetime.now() + timedelta(seconds=self._ahead)
+        try:
+            return datetime.now() + timedelta(seconds=self._ahead)
+        except OverflowError:
+            return datetime.max
 
     def _next(self) -> int:
-        self._count = (self._count + 1) % 255  # The HMI drops a repeated count.
+        self._count = self._count % 254 + 1     # 01 to FE as in the car: the HMI drops FF and a repeated count
         return self._count
 
     def _send(self, channel: int, frame: bytes) -> None:
@@ -250,7 +254,7 @@ class Car:
             try:
                 with self._lock:
                     self._repeat()
-                line = self._socket.recv(4096).decode()
+                line = self._socket.recv(65535).decode()
                 if len(line) > 4 and line[:2] == "c ":
                     self._receive(int(line[2]), bytes.fromhex(line[4:]))
             except (TimeoutError, ConnectionResetError, ValueError, OverflowError):

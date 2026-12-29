@@ -56,18 +56,16 @@ C:\work\results
 
 ## What did my installer change?
 
-```sh
-cicvm snap load clean
-stick=$(cicvm usb plug ./stick)
-cicvm sh "ksh $stick/install.sh"
-cicvm changes
-```
-
-```
+```console
+$ cicvm snap load clean
+$ cicvm install ./stick
+installed
 + /mnt/HBpersistence/app/start.sh
 ~ /mnt/HBpersistence/normal/settings
 ~ eeprom 0x0120-0x0127
 ```
+
+`install` plugs the folder as a stick, also reachable as `/fs/usb0`, runs `install.sh` or the script you name with `ksh`, unplugs the stick and lists what changed. It returns the status of the script. The path of the stick is its first argument.
 
 `changes` compares the flash, the hard disk and the EEPROM with the last snapshot saved or loaded, also after a `reboot`. The CIC writes some files of its own. A file counts as changed when its size, mode or date differs. The CIC gives dates to the minute, so a rewrite of the same size within the same minute is not seen.
 
@@ -267,7 +265,9 @@ To show it from a program of yours:
 - This was tested with the plugin's own video code and a recorded stream. No iPhone session has been tried.
 - The clock block that the firmware also writes is not emulated.
 
-## EEPROM faults
+## EEPROM
+
+`cicvm eeprom save chip.bin` copies the 8 KB of the EEPROM to a file, and `cicvm eeprom load chip.bin` puts them back.
 
 `cicvm eeprom arm` makes the guest's next writes fail, to test code that must survive it:
 

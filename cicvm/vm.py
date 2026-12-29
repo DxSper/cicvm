@@ -20,9 +20,11 @@ from .console import READY, SETTLED, Console
 from .display import Display
 from .engine import DISK_ADDRESS, FRAME, LOG, Engine
 from .guest import CommandTimeout, Gps, LostOutput, Shell, ShellError
+from .locks import SharedLock
 from .loopback import LOOPBACK, free_ports
 from .paths import Paths
 from .phone import ANDROID_AUTO, Phone
+from .storage import EEPROM_SIZE
 from .video import Video, Viewer
 
 BOOT_SILENCE = 300             # a start that logs nothing for this long is stuck
@@ -40,14 +42,15 @@ MOUNTS, DISKS = "/mnt/umass*", "/dev/umass/*"
 COPY_TIMEOUT = 900
 COPY_ROOM = 16 << 20           # bytes; the end of an archive, and what `du` does not count
 READY_SNAPSHOT = "ready"
-SNAPSHOT_FILES = threading.Lock()         # a snapshot is two files, shared by every VM
+SNAPSHOT_FILES = SharedLock()   # a snapshot is two files, shared by every VM
 SNAPSHOT_NAME = re.compile(r"\w[\w.-]{0,63}")
-EEPROM_SIZE = 0x2000
-MONITOR_CHUNK = 1024            # bytes; the monitor cuts lines at 4095 characters
+MONITOR_LINE = 4095             # characters; the monitor cuts longer lines
+MONITOR_CHUNK = 1024            # bytes
 FLASH_HEADER = 0x1000
 FLASH_ATTEMPTS = 10
 _FAULT = r"(?:pass|fail|fail_next|nak|drop|trunc N|pause N|fail_addr N N)".replace("N", r"(?:0x[\da-fA-F]+|\d+)")
 FAULTS = re.compile(rf"\s*(?:{_FAULT}(?:\s*(?:;|=>)\s*{_FAULT})*)?\s*")
+RESERVED = re.compile(r"(?:con|prn|aux|nul|(?:com|lpt)[1-9])(?:\..*)?", re.I)      # devices, for Windows
 IMAGE_SUFFIXES = {".img", ".ima", ".raw", ".bin"}
 
 
@@ -71,7 +74,8 @@ def unfit_for_windows(names: list[str]) -> str:
     """The first name Windows refuses, turns into a hidden stream, or confuses with another."""
     seen = set()
     for name in names:
-        if set(name) & set('<>:"|?*\\') or name.lower() in seen:
+        if set(name) & set('<>:"|?*\\') or name.lower() in seen or any(
+                part.endswith((" ", ".")) or RESERVED.fullmatch(part) for part in PurePosixPath(name).parts):
             return name
         seen.add(name.lower())
     return ""
@@ -103,6 +107,7 @@ class VM:
         self._shell: Shell | None = None
         self._lock = threading.RLock()
         self._pausing = threading.Lock()
+        self._eeprom = threading.Lock()     # a long write takes several commands
         self._power = threading.RLock()     # held while an engine starts or the VM is stopped for good
         self._stopped = False
         self._saved_car: list = []
@@ -215,7 +220,7 @@ class VM:
                     raise
                 self._shutdown()
 
-    def _launch(self, steady: bool = False, flash: Path | None = None, disk_image: Path | None = None) -> None:
+    def _launch(self, boot: bool = False, flash: Path | None = None, disk_image: Path | None = None) -> None:
         with self._power:
             if self._stopped:
                 raise VMError(f"{self.name} was stopped")
@@ -225,7 +230,7 @@ class VM:
             self.car = Car()
             try:
                 self._engine = Engine(self.paths, self.rundir, self.car.in_port, self.car.out_port,
-                                      steady, flash, disk_image)
+                                      boot, flash, disk_image)
             except Exception:
                 self.car.close()
                 raise
@@ -300,7 +305,8 @@ class VM:
                 self.state, self.error = "failed", str(e)
                 raise
             finally:
-                self._remove_snapshot(state)
+                with contextlib.suppress(OSError):
+                    self._remove_snapshot(state)
             self.state = "ready"
 
     def _copy_storage(self, flash: Path, disk_image: Path) -> bytes:
@@ -397,11 +403,13 @@ class VM:
     # ---- snapshots
 
     def snapshots(self) -> dict[str, dict]:
-        try:
-            files = sorted(self.paths.snapshots().glob("*.snap"))
-        except OSError:
-            return {}
-        return {f.stem: {"size": f.stat().st_size, "created": f.stat().st_mtime} for f in files}
+        found = {}
+        with contextlib.suppress(OSError):
+            for file in sorted(self.paths.snapshots().glob("*.snap")):
+                with contextlib.suppress(FileNotFoundError):        # another VM may delete it
+                    about = file.stat()
+                    found[file.stem] = {"size": about.st_size, "created": about.st_mtime}
+        return found
 
     def _snapshot_file(self, name: str) -> Path:
         if not SNAPSHOT_NAME.fullmatch(name):
@@ -431,13 +439,18 @@ class VM:
         self._shell.drain()
         monitor.checked("cic_snap save")
         self._saved_car = self.car.state
-        monitor.checked(f"cic_snap write {partial.as_posix()}")
         beside = partial.with_suffix(".json.tmp")
-        beside.write_text(json.dumps({"car": self._saved_car, "storage": self._baseline}))
-        with SNAPSHOT_FILES:
-            partial.replace(target)
-            beside.replace(target.with_suffix(".json"))
-            self._loaded_file = target.stat().st_mtime_ns
+        try:
+            monitor.checked(f"cic_snap write {partial.as_posix()}")
+            beside.write_text(json.dumps({"car": self._saved_car, "storage": self._baseline}))
+            with SNAPSHOT_FILES:
+                partial.replace(target)
+                beside.replace(target.with_suffix(".json"))
+                self._loaded_file = target.stat().st_mtime_ns
+        finally:
+            for file in (partial, beside):
+                with contextlib.suppress(OSError):
+                    file.unlink(missing_ok=True)
         self.loaded = target.stem
 
     def restore(self, name: str) -> None:
@@ -457,11 +470,16 @@ class VM:
         if not file.is_file():
             raise VMError(f"no snapshot named {file.stem}")
         self._load_file(file)
-        self._open_shell()
+        try:
+            self._open_shell()
+        except Exception as e:
+            self.state, self.error = "failed", str(e)
+            self._shutdown()
+            raise
         self.loaded = file.stem
 
     def _load_file(self, file: Path) -> None:
-        with SNAPSHOT_FILES:
+        with SNAPSHOT_FILES.shared():
             try:
                 beside = json.loads(file.with_suffix(".json").read_text())
                 saved_car = beside["car"]
@@ -794,7 +812,8 @@ class VM:
         """Set the emulated chip directly, without the guest."""
         self._check_range(address, len(data))
         self._require()
-        self._set_eeprom(address, data)
+        with self._eeprom:
+            self._set_eeprom(address, data)
 
     def _set_eeprom(self, address: int, data: bytes) -> None:
         for i in range(0, len(data), MONITOR_CHUNK):
@@ -809,7 +828,10 @@ class VM:
         """Arm faults for the guest's next writes and restart the trace. Empty: none."""
         if not FAULTS.fullmatch(directives):
             raise VMError(f"not a valid fault: {directives}")
-        self._require().monitor.checked(f"cic_e2p arm {directives}".strip())
+        command = " ".join(["cic_e2p arm", *directives.split()])
+        if len(command) > MONITOR_LINE:
+            raise VMError("too many faults at once")
+        self._require().monitor.checked(command)
 
     def eeprom_trace(self) -> list[str]:
         return self._require().monitor.checked("cic_e2p trace").splitlines()[:-1]

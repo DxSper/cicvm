@@ -415,7 +415,7 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
             data = bytes.fromhex(body.data)
         except ValueError as e:
             raise VMError("the data must be hexadecimal") from e
-        with do(name, agent, f"eeprom write {body.address:#x} {body.data}"):
+        with do(name, agent, f"eeprom write {body.address:#x} {body.data[:64]}{'...' * (len(body.data) > 64)}"):
             fleet.get(name).eeprom_write(body.address, data)
         return {}
 

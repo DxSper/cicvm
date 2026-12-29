@@ -5,6 +5,7 @@ const DETENT = 15;              // degrees of the dial for one step of the knob
 const STATES = { off: "Off", starting: "Starting", ready: "Running", failed: "Failed" };
 
 let status = { name, state: "off" };
+const pending = [];             // iDrive inputs not sent yet
 let busy = 0;
 
 // ---- service
@@ -50,8 +51,10 @@ function connect() {
     if (data instanceof Blob) return draw(data);
     const message = JSON.parse(data);
     if (message.type === "log") return appendLog(message);
+    const before = status;
     status = message.vms.find(vm => vm.name === name) ?? { name, state: "off" };
     render();
+    if (status.state !== before.state || status.snapshot !== before.snapshot) loadSnapshots();
     renderVms(message.vms);
     renderActivity(message.activity);
   };
@@ -65,16 +68,21 @@ function connect() {
 // ---- display
 
 const canvas = $("#screen canvas").getContext("2d");
-let received = 0;
-let shown = 0;
+let drawing = false;
+let latest;
+/** Decodes one picture at a time, always the last one received. */
 async function draw(blob) {
-  const frame = ++received;
-  const image = await createImageBitmap(blob);
-  if (frame > shown) {          // a later one can be decoded first
-    shown = frame;
-    canvas.drawImage(image, 0, 0);
+  latest = blob;
+  if (drawing) return;
+  drawing = true;
+  while (latest) {
+    const now = latest;
+    latest = null;
+    const image = await createImageBitmap(now).catch(() => null);
+    if (image && !latest) canvas.drawImage(image, 0, 0);
+    image?.close();
   }
-  image.close();
+  drawing = false;
 }
 
 function render() {
@@ -92,6 +100,10 @@ function render() {
   for (const control of document.querySelectorAll("aside button, aside input, #prompt input")) control.disabled = !ready;
   for (const button of document.querySelectorAll("#pause, #reboot, aside form button, .plugged button")) button.disabled = !ready || busy;
 
+  if (!ready) {
+    pending.length = 0;
+    canvas.clearRect(0, 0, canvas.canvas.width, canvas.canvas.height);
+  }
   $("#screen canvas").hidden = !ready;
   $("#notice").hidden = ready;
   $("#notice").textContent = state === "starting" ? "Starting" : error || "This VM is off";
@@ -179,8 +191,8 @@ function watchVideo(wanted) {
   if (!window.VideoDecoder) fail();
   const decoder = failed ? null : new VideoDecoder({
     output: frame => {
-      picture.width = frame.displayWidth;
-      picture.height = frame.displayHeight;
+      if (picture.width !== frame.displayWidth) picture.width = frame.displayWidth;
+      if (picture.height !== frame.displayHeight) picture.height = frame.displayHeight;
       picture.getContext("2d").drawImage(frame, 0, 0);
       frame.close();
       picture.hidden = false;
@@ -260,7 +272,10 @@ $("#log").onscroll = ({ target }) => {
   following = target.scrollHeight - target.scrollTop - target.clientHeight < 30;
   $("#follow").hidden = following;
 };
-$("#follow").onclick = () => { $("#log").scrollTop = $("#log").scrollHeight; };
+$("#follow").onclick = () => {
+  $("#log").focus();
+  $("#log").scrollTop = $("#log").scrollHeight;
+};
 
 const tabs = [...document.querySelectorAll("[role=tab]")];
 
@@ -282,12 +297,16 @@ function show(panel) {
 }
 
 for (const tab of tabs) tab.onclick = () => show(tab.ariaSelected === "true" ? "" : tab.dataset.panel);
-$("#hide").onclick = () => show("");
+$("#hide").onclick = () => {
+  tabs.find(tab => tab.ariaSelected === "true").focus();
+  show("");
+};
 
 // ---- terminal
 
 const history = [];
 let recalled = 0;
+let draft = "";
 
 $("#prompt").onsubmit = async event => {
   event.preventDefault();
@@ -312,14 +331,15 @@ $("#prompt").onsubmit = async event => {
     print(error.message, "error");
   }
   $("#prompt").hidden = false;
-  input.focus();
+  if (document.activeElement === document.body) input.focus();
 };
 $("#prompt input").onkeydown = event => {
   const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
   if (!step) return;
   event.preventDefault();
+  if (recalled === history.length) draft = event.target.value;
   recalled = Math.min(Math.max(recalled + step, 0), history.length);
-  event.target.value = history[recalled] ?? "";
+  event.target.value = history[recalled] ?? draft;
 };
 $("#terminal").onclick = () => {
   if (!getSelection().toString()) $("#prompt input").focus();
@@ -388,7 +408,9 @@ $("#hang-up").onclick = () => act("DELETE", "/phone");
 $("#warp").onchange = event => act("PUT", "/warp", { on: event.target.checked });
 $("#save").onsubmit = async event => {
   event.preventDefault();
-  if (await act("POST", "/snapshots", { name: event.target.name.value })) event.target.reset();
+  const { name: field } = event.target.elements;
+  const saved = field.value;
+  if (await act("POST", "/snapshots", { name: saved }) && field.value === saved) field.value = "";
 };
 
 let listing = 0;
@@ -400,8 +422,8 @@ async function loadSnapshots() {
     const item = document.createElement("li");
     item.append(
       element("span", snapshot, { className: snapshot === status.snapshot ? "loaded" : "", title: snapshot }),
-      element("button", "Restore", { onclick: () => act("POST", `/snapshots/${snapshot}/restore`) }),
-      element("button", "Delete", { onclick: () => act("DELETE", `/snapshots/${snapshot}`) }));
+      element("button", "Restore", { ariaLabel: `Restore ${snapshot}`, onclick: () => act("POST", `/snapshots/${snapshot}/restore`) }),
+      element("button", "Delete", { ariaLabel: `Delete ${snapshot}`, onclick: () => act("DELETE", `/snapshots/${snapshot}`) }));
     return item;
   }));
   render();
@@ -409,21 +431,16 @@ async function loadSnapshots() {
 
 // ---- iDrive
 
-const send = input => api("POST", "/input", input).catch(complain);
-
-let turns = 0;
-let turning = false;
-/** Groups fast turns: one request at a time, with everything turned since the last one. */
-async function turn(steps) {
-  turns += steps;
-  if (turning) return;
-  turning = true;
-  while (turns) {
-    const now = turns;
-    turns = 0;
-    await send({ turn: now });
-  }
-  turning = false;
+let sending = false;
+/** Sends the inputs in order, one request at a time. Turns that wait become one. */
+async function send(input) {
+  const last = pending.at(-1);
+  if (input.turn && last?.turn) last.turn = Math.max(-200, Math.min(200, last.turn + input.turn));
+  else pending.push(input);
+  if (sending) return;
+  sending = true;
+  while (pending.length) await api("POST", "/input", pending.shift()).catch(complain);
+  sending = false;
 }
 
 for (const button of document.querySelectorAll("[data-key]")) button.onclick = () => send({ key: button.dataset.key });
@@ -435,7 +452,7 @@ function rotate(degrees) {
   grip += degrees;
   $("#grip").style.rotate = `${grip}deg`;
   const steps = Math.round(grip / DETENT) - before;
-  if (steps) turn(steps);
+  if (steps) send({ turn: steps });
 }
 
 $("#grip").onpointerdown = event => {
@@ -445,17 +462,21 @@ $("#grip").onpointerdown = event => {
   let last = angle(event);
   event.target.setPointerCapture(event.pointerId);
   event.target.onpointermove = move => {
+    if (move.pointerId !== event.pointerId) return;
     const now = angle(move);
     rotate((now - last + 540) % 360 - 180);
     last = now;
   };
-  event.target.onlostpointercapture = () => { event.target.onpointermove = null; };
+  event.target.onlostpointercapture = lost => {
+    if (lost.pointerId === event.pointerId) event.target.onpointermove = null;
+  };
 };
 
 for (const id of ["#screen", "#dial"]) {
   $(id).addEventListener("wheel", event => {
+    if (status.state !== "ready" || event.ctrlKey || !event.deltaY) return;
     event.preventDefault();
-    if (status.state === "ready") rotate(Math.sign(event.deltaY) * DETENT);
+    rotate(Math.sign(event.deltaY) * DETENT);
   }, { passive: false });
 }
 

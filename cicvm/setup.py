@@ -32,8 +32,8 @@ def install_engine(paths: Paths) -> None:
         stamp.unlink(missing_ok=True)       # an interrupted copy must not pass for a complete one
         with zipfile.ZipFile(io.BytesIO(archive)) as z:
             z.extractall(paths.engine.parent)
-    except PermissionError:
-        raise SetupError("the engine is in use: run cicvm quit first") from None
+    except PermissionError as e:
+        raise SetupError(f"cannot write {e.filename}: if the engine is in use, run cicvm quit first") from e
     stamp.write_text(__version__)
 
 
@@ -44,5 +44,12 @@ def install_firmware(paths: Paths, source: Path) -> None:
     paths.firmware.mkdir(parents=True, exist_ok=True)
     if source.samefile(paths.firmware):
         return
-    for name in FIRMWARE_FILES:
-        shutil.copy2(source / name, paths.firmware / name)
+    parts = {name: paths.firmware / f"{name}.part" for name in FIRMWARE_FILES}
+    try:
+        for name, part in parts.items():
+            shutil.copy2(source / name, part)
+        for name, part in parts.items():        # no image is replaced by half of another
+            part.replace(paths.firmware / name)
+    finally:
+        for part in parts.values():
+            part.unlink(missing_ok=True)

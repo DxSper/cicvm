@@ -27,7 +27,7 @@ The CIC is the computer behind the iDrive screen of BMWs built around 2008 to 20
 You need Windows 10 or later, a 64-bit processor with AVX2, Python 3.11 and two images, `ifs.bin` and `flash.img`. Build the images with [IDEmu](https://github.com/herrbimmer/IDEmu) from software you are entitled to use: it writes them to its `cic` folder. None is distributed here.
 
 ```sh
-pip install https://github.com/DxSper/cicvm/releases/download/v1.13.0/cicvm-1.13.0-py3-none-any.whl
+pip install https://github.com/DxSper/cicvm/releases/download/v1.14.0/cicvm-1.14.0-py3-none-any.whl
 cicvm setup path/to/IDEmu/cic
 ```
 
@@ -63,6 +63,7 @@ The first `up` boots the CIC, which takes one to three minutes. Later ones resum
 | `up` `down` `pause` `reboot` `ls` | power |
 | `sh` `console` | root shell: one command, or a session |
 | `push` `pull` | copy a file or a folder into the CIC, or out of it |
+| `install` | try an installer: plug its folder, run it, unplug, list what changed |
 | `changes` | what an installer changed in the flash, hard disk and EEPROM |
 | `log` `wait` | system log: read, follow, wait for a line |
 | `shot` `key` `turn` `volume` | display and controls |
@@ -75,7 +76,7 @@ The first `up` boots the CIC, which takes one to three minutes. Later ones resum
 | `net` | network adapter: plug, open ports, unplug |
 | `phone` | simulated Android phone, for Android Auto |
 | `snap` | save, load, list, remove, prune |
-| `eeprom` | read, write, faults, trace |
+| `eeprom` | read, write, save, load, faults, trace |
 | `warp` `stats` | idle time skip, engine counters |
 | `doctor` `test` | installation check, and a full trial: USB install, copies, network, reboot, restore |
 | `activity` `ui` | who did what, interface |

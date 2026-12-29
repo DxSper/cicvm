@@ -1,3 +1,4 @@
+import threading
 from pathlib import Path
 from unittest.mock import Mock, call
 
@@ -5,8 +6,9 @@ import pytest
 
 from cicvm import vm as vm_module
 from cicvm.guest import CommandTimeout
+from cicvm.locks import SharedLock
 from cicvm.paths import Paths
-from cicvm.vm import EEPROM_SIZE, MONITOR_CHUNK, VMError
+from cicvm.vm import EEPROM_SIZE, MONITOR_CHUNK, VMError, unfit_for_windows
 
 
 @pytest.fixture
@@ -204,3 +206,29 @@ def test_command_timeout_returns_partial_output_and_failed_activity(running, htt
     assert event["state"] == "failed"
     assert event["command"] == "cicvm -n a sh slow"
     assert running.task == ""
+
+
+def test_readers_share_and_a_writer_waits():
+    lock, order = SharedLock(), []
+
+    def write():
+        with lock:
+            order.append("write")
+
+    with lock.shared(), lock.shared():
+        writer = threading.Thread(target=write)
+        writer.start()
+        writer.join(0.05)
+        order.append("read")
+    writer.join(5)
+    assert order == ["read", "write"]
+
+
+@pytest.mark.parametrize("name", ["dir/report.", "dir/report ", "logs/NUL.txt", "aux/data", "COM1"])
+def test_names_windows_changes(name):
+    assert unfit_for_windows(["dir/report", name]) == name
+
+
+@pytest.mark.parametrize("name", ["console", "a/b.c", ".profile", "com10", "nullable.txt"])
+def test_names_windows_keeps(name):
+    assert unfit_for_windows([name]) == ""

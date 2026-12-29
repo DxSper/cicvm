@@ -52,3 +52,11 @@ def test_monitor_time_limit_covers_the_whole_reply(monkeypatch):
     monitor._socket = Dripping(clock, [b"x"] * 20 + [b"(qemu) "])
     with pytest.raises(TimeoutError):
         monitor._read(0.05)
+
+
+def test_an_engine_that_stops_at_once_is_not_waited_for():
+    dead = object.__new__(engine.Engine)
+    dead._process = SimpleNamespace(poll=lambda: 1)
+    with engine.socket.create_server((engine.LOOPBACK, 0)) as listener:
+        with pytest.raises(engine.EngineError, match="stopped"):
+            dead._answer(listener)

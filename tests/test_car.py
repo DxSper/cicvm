@@ -198,3 +198,10 @@ def test_a_cut_frame_is_ignored(cic):
     send(4, "")
     car.message(*VEHICLE, SPEED, b"")
     assert message(received) == (VEHICLE, SPEED, b"")
+
+
+def test_the_knob_counts_as_in_the_car():
+    knob = object.__new__(Car)
+    knob._count = 0
+    counts = [knob._next() for _ in range(300)]
+    assert counts[:254] == list(range(1, 0xFF)) and counts[254:256] == [1, 2]

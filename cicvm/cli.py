@@ -11,8 +11,10 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Iterable, Iterator
+from http.client import HTTPException
 from pathlib import Path
 
 from . import __version__
@@ -20,6 +22,7 @@ from .car import DEVICES, GET, KEYS, KNOB, ROTATION, SET, STATUS
 from .client import DEFAULT_PORT, ApiError, Client
 from .paths import Paths, SetupError
 from .phone import ANDROID_AUTO
+from .storage import EEPROM_SIZE
 from .trace import PORT, Status, listen, statuses
 
 FAILED, NO_MATCH = 125, 1      # like docker: apart from what the guest's commands return
@@ -173,12 +176,31 @@ def sh(vm: Client, args) -> int:
     return status
 
 
-def changes(vm: Client, args) -> None:
-    found = vm.changes()
+def list_changes(found: dict[str, list]) -> str:
     lines = [f"{sign} {path}" for kind, sign in (("added", "+"), ("changed", "~"), ("removed", "-"))
              for path in found[kind]]
     lines += [f"~ eeprom 0x{first:04x}-0x{last:04x}" for first, last in found["eeprom"]]
-    emit(args, found, "\n".join(lines) or "no change")
+    return "\n".join(lines) or "no change"
+
+
+def changes(vm: Client, args) -> None:
+    found = vm.changes()
+    emit(args, found, list_changes(found))
+
+
+def install(vm: Client, args) -> int:
+    """Everything a person does to try an installer: plug the stick, run it, unplug it, see what it changed."""
+    if not (Path(args.folder) / args.script).is_file():
+        raise ValueError(f"no {args.script} in {args.folder}")
+    mount = vm.plug(args.folder, usb0=True)["mount"]
+    try:
+        output, status = vm.run(f"ksh {shlex.quote(f'{mount}/{args.script}')} /fs/usb0", args.timeout)
+    finally:
+        vm.unplug()
+    found = vm.changes()
+    emit(args, {"status": status, "output": output, "changes": found},
+         "\n".join(filter(None, (output.rstrip("\n"), list_changes(found)))))
+    return status
 
 
 def console(vm: Client, args) -> None:
@@ -249,7 +271,10 @@ def play(vm: Client, args) -> int:
         try:
             words = shlex.split(text, comments=True)
             if words[:1] == ["sleep"]:
-                steps.append((text, float(words[1])))
+                seconds = float(words[1])
+                if not 0 <= seconds <= threading.TIMEOUT_MAX:
+                    raise ValueError("not a duration")
+                steps.append((text, seconds))
             elif words:
                 step = commands.parse_args((["--json"] if args.json else []) + words)
                 if step.action in (serve, setup, play):
@@ -320,9 +345,12 @@ def shot(vm: Client, args) -> None:
 
 
 def video(vm: Client, args) -> None:
-    size = 0
+    pieces = vm.video(args.timeout)
+    first = next(pieces, b"")           # without a picture, an older file stays
+    size = len(first)
     with open(args.file, "wb") as file, contextlib.suppress(KeyboardInterrupt):
-        for data in vm.video(args.timeout):
+        file.write(first)
+        for data in pieces:
             size += file.write(data)
     emit(args, {"file": str(Path(args.file).resolve()), "size": size}, args.file)
 
@@ -389,11 +417,22 @@ def mirror(vm: Client, args) -> None:
 
 def record(vm: Client, args) -> None:
     print(f"recording {args.host}, Ctrl+C to stop", file=sys.stderr)
-    with open(args.file, "x", encoding="latin-1", newline="\n", buffering=1) as file:
-        for line in listen(args.host, args.port):
-            if args.all or any(s.block in DEVICES for s in statuses([line])):
-                file.write(line.strip("\r") + "\n")
+    try:
+        with open(args.file, "x", encoding="latin-1", newline="\n", buffering=1) as file:
+            for line in listen(args.host, args.port):
+                if args.all or any(s.block in DEVICES for s in statuses([line])):
+                    file.write(line.strip("\r") + "\n")
+    except ConnectionError:
+        if not Path(args.file).stat().st_size:
+            Path(args.file).unlink()
+        raise
     raise OSError(f"{args.host} closed the connection")
+
+
+def tolerance(text: str) -> int:
+    if not 0 <= int(text) <= 255:
+        raise ValueError
+    return int(text)
 
 
 def most_source(text: str) -> tuple[int, int]:
@@ -549,6 +588,18 @@ def eeprom_write(vm: Client, args) -> None:
     vm.eeprom_write(args.address, bytes.fromhex(args.data))
 
 
+def eeprom_save(vm: Client, args) -> None:
+    Path(args.file).write_bytes(vm.eeprom_read(0, EEPROM_SIZE))
+    emit(args, {"file": str(Path(args.file).resolve())}, args.file)
+
+
+def eeprom_load(vm: Client, args) -> None:
+    data = Path(args.file).read_bytes()
+    if len(data) != EEPROM_SIZE:
+        raise ValueError(f"{args.file} holds {len(data)} bytes, not the {EEPROM_SIZE} of the EEPROM")
+    vm.eeprom_write(0, data)
+
+
 def eeprom_arm(vm: Client, args) -> None:
     vm.eeprom_faults("; ".join(args.faults))
 
@@ -606,6 +657,10 @@ def parser() -> argparse.ArgumentParser:
     c = add(commands, "pull", pull, "copy a file or a folder out of the CIC")
     c.add_argument("source", help="path in the CIC")
     c.add_argument("target", nargs="?", default=".")
+    c = add(commands, "install", install, "plug a folder as a stick, run its installer, unplug it, list what changed")
+    c.add_argument("folder")
+    c.add_argument("script", nargs="?", default="install.sh", help="in this folder [install.sh]")
+    c.add_argument("-t", "--timeout", type=float, default=600, metavar="S")
     add(commands, "changes", changes, "list what changed in the flash, disk and EEPROM since the last snapshot")
     c = add(commands, "log", log, "print the system log")
     c.add_argument("-f", "--follow", action="store_true")
@@ -622,7 +677,8 @@ def parser() -> argparse.ArgumentParser:
     c = add(commands, "expect", expect, "wait until the display looks like a picture saved by 'shot'")
     c.add_argument("file")
     c.add_argument("--region", type=rectangle, metavar="X,Y,W,H", help="compare only this part")
-    c.add_argument("--tolerance", type=int, default=0, metavar="N", help="accepted difference of colour, 0 to 255")
+    c.add_argument("--tolerance", type=tolerance, default=0, metavar="N",
+                   help="accepted difference of colour, 0 to 255")
     c.add_argument("-t", "--timeout", type=float, default=10, metavar="S")
     c = add(commands, "play", play, "run a script whose lines are cicvm commands, until one fails")
     c.add_argument("file")
@@ -695,6 +751,8 @@ def parser() -> argparse.ArgumentParser:
     c = add(eeprom, "write", eeprom_write, "set bytes, without the guest")
     c.add_argument("address", type=integer)
     c.add_argument("data", help="hexadecimal")
+    add(eeprom, "save", eeprom_save, "copy all of it to a file").add_argument("file")
+    add(eeprom, "load", eeprom_load, "replace all of it with a file made by 'save'").add_argument("file")
     add(eeprom, "arm", eeprom_arm, "make the guest's next writes fail, and restart the trace") \
         .add_argument("faults", nargs="*", metavar="FAULT", help="see docs/agents.md; none to disarm")
     add(eeprom, "trace", eeprom_trace, "print the accesses since the last 'arm'")
@@ -730,7 +788,7 @@ def main(argv: list[str] | None = None) -> int:
         if e.output:
             print(e.output)
         print(f"cicvm: {e}", file=sys.stderr)
-    except (OSError, ValueError, SetupError, re.error) as e:
+    except (OSError, HTTPException, ValueError, SetupError, re.error) as e:
         print(f"cicvm: {e}", file=sys.stderr)
     except KeyboardInterrupt:
         pass
