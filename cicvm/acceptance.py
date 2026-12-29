@@ -130,6 +130,11 @@ class Acceptance:
             self.vm.push(source, copy)
             self.vm.pull(copy, back)
             expect("files copied back", {file.name: file.read_bytes() for file in back.iterdir()} == contents, True)
+            sample = source / "-all bytes.bin"
+            sample.write_bytes(bytes(range(256)) + b"\r\n\x00\r")
+            self.vm.push(sample, copy)
+            received = self.vm.pull(f"{copy}/{sample.name}", back)
+            expect("binary file copied back", received.read_bytes() == sample.read_bytes(), True)
 
     def changes(self) -> None:
         """the new files and the EEPROM byte are listed"""

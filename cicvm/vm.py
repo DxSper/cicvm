@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path, PurePosixPath
 
-from . import disk, fat, snapshot, storage
+from . import disk, fat, snapshot, storage, transfer
 from .car import Car
 from .console import READY, SETTLED, Console
 from .display import Display
@@ -661,7 +661,11 @@ class VM:
 
             with tarfile.open(archive, "w", format=tarfile.GNU_FORMAT, dereference=True) as tar:
                 tar.add(source, name, filter=as_root)
-            self._tar("-xm", archive, path)
+            with transfer.stage(self._shell, archive) as staged:
+                if staged:
+                    self._guest(f"tar -xm -b 1 -f {staged} -C {shlex.quote(str(path))} && sync", COPY_TIMEOUT)
+                else:
+                    self._tar("-xm", archive, path)
 
     def pull(self, source: str, target: Path) -> Path:
         """Copy a file or a folder of the CIC to this computer. Return where it is."""
@@ -672,9 +676,11 @@ class VM:
             raise VMError(f"no such folder: {target.parent}")
         with self.reserve(f"pull {path.name}"), self._archive() as archive:
             self._require()
-            archive.touch()
-            os.truncate(archive, self._size(source) * 2 + COPY_ROOM)
-            self._tar("-ch", archive, path.parent, path.name)
+            size, folder = self._copy_size(source)
+            if folder or size > transfer.RECEIVE_LIMIT or not transfer.receive(self._shell, archive, path):
+                archive.touch()
+                os.truncate(archive, size * 2 + COPY_ROOM)
+                self._tar("-ch", archive, path.parent, path.name)
             copied = archive.parent / "files" / path.name
             with tarfile.open(archive) as tar:
                 if os.name == "nt" and (name := unfit_for_windows(tar.getnames())):
@@ -686,14 +692,14 @@ class VM:
                 shutil.copy2(copied, target)
         return target
 
-    def _size(self, path: str) -> int:
-        """Bytes used by a file or a folder of the CIC, itself or behind a link."""
+    def _copy_size(self, path: str) -> tuple[int, bool]:
+        """Size in bytes and whether the source is a folder. Follow links, like tar -h."""
         path = shlex.quote(path)
         if self._shell.run(f"test -e {path}")[1]:
             raise VMError(f"no such file or folder on the CIC: {path}")
         if self._shell.run(f"test -d {path}")[1]:
-            return int(self._guest(f"(set -- $(ls -lL {path}); echo $5)"))
-        return int(self._guest(f"du -sk {path}/.").split()[0]) << 10
+            return int(self._guest(f"(set -- $(ls -lL {path}); echo $5)")), False
+        return int(self._guest(f"du -sk {path}/.").split()[0]) << 10, True
 
     @contextlib.contextmanager
     def _archive(self):
@@ -707,7 +713,8 @@ class VM:
         stick = self._insert(archive)
         try:
             disk = self._new_path(DISKS, before, "the CIC did not find the USB disk")
-            self._guest(f"tar {options} -b 256 -f {disk} -C {shlex.quote(str(folder))} {shlex.quote(name) * bool(name)}"
+            member = f" -- {shlex.quote(name)}" if name else ""
+            self._guest(f"tar {options} -b 256 -f {disk} -C {shlex.quote(str(folder))}{member}"
                         " && sync", COPY_TIMEOUT)
         finally:
             self._eject(stick)

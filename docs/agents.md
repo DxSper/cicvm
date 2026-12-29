@@ -55,7 +55,9 @@ $ cicvm pull /mnt/hbuser/results
 C:\work\results
 ```
 
-`push` and `pull` copy one file or one folder, in about ten seconds. As with `cp`, a target that is a folder receives the copy inside it. The network, a stick or a phone may stay plugged in.
+`push` and `pull` copy one file or one folder. As with `cp`, a target that is a folder receives the copy inside it. The network, a stick or a phone may stay plugged in.
+
+Short transfers use the serial port and a compressed tar archive. The CIC checks an upload before extracting it. The PC checks a download before writing it to its destination. Larger transfers and firmware without gzip use a temporary USB disk. The transfer method is selected automatically.
 
 - Names keep their case and accents, up to what your computer accepts. From Windows, every file arrives executable.
 - `pull` copies what links point to.

@@ -33,6 +33,9 @@ def ksh():
                     connection.sendall(output.encode())
                     continue
                 marker = echo.partition(" || ")[0].replace("''", "").replace("$?", str(status))
+                if isinstance(output, bytes):
+                    connection.sendall(output.replace(b"\n", b"\r\n"))
+                    output = ""
                 connection.sendall(f"{output}{marker}\r\n# ".encode())
 
     threading.Thread(target=serve, daemon=True).start()
@@ -50,6 +53,14 @@ def test_output_and_status(ksh):
     assert shell.run("uname -s", 5) == ("QNX\n", 0)
     assert shell.run("cat nothing", 5) == ("cat: nothing: No such file\n", 1)
     assert shell.run("echo -n abc", 5) == ("abc", 0)
+
+
+def test_binary_shell_preserves_every_byte_and_literal_line_endings(ksh):
+    shell, replies = ksh
+    data = bytes(range(256)) + b"\r\n\r\r\n\n\0\r"
+    replies["binary"] = (data, 0)
+    assert shell.run_bytes("binary", 5) == (data, 0)
+    assert shell.run("binary", 5) == (data.decode("latin-1").replace("\r", ""), 0)
 
 
 @pytest.mark.parametrize(("idle", "blamed"), [(5, True), (50, False)])

@@ -60,6 +60,11 @@ class Shell:
 
     def run(self, command: str, timeout: float = 60) -> tuple[str, int]:
         """Return (output, exit status)."""
+        output, status = self.run_bytes(command, timeout)
+        return output.decode("latin-1").replace("\r", ""), status
+
+    def run_bytes(self, command: str, timeout: float = 60) -> tuple[bytes, int]:
+        """Undo the terminal's LF to CRLF conversion. A CR in the original data must survive."""
         # The command cannot guess the mark. Quotes split it in the typed line, so that its echo cannot match.
         mark = secrets.token_hex(4).encode()
         echo = b"_E''%s_$?_" % mark
@@ -78,8 +83,8 @@ class Shell:
             left = deadline - time.monotonic()
             if left <= 0:
                 self._interrupt()
-                raise CommandTimeout(command, self._clean(data, echo),
-                                     _host_load(before, psutil.cpu_times()))
+                output = self._clean(data, echo).decode("latin-1").replace("\r", "")
+                raise CommandTimeout(command, output, _host_load(before, psutil.cpu_times()))
             self._socket.settimeout(left)
             try:
                 chunk = self._socket.recv(65536)
@@ -110,10 +115,10 @@ class Shell:
                 data = (data + chunk)[-2:]
 
     @staticmethod
-    def _clean(data: bytes | bytearray, echo: bytes) -> str:
+    def _clean(data: bytes | bytearray, echo: bytes) -> bytes:
         head, found, rest = data.partition(echo)
         body = rest.partition(b"\n")[2] if found else head
-        return body.decode("latin-1").replace("\r", "")
+        return bytes(body).replace(b"\r\n", b"\n")
 
     def drain(self) -> None:
         deadline = time.monotonic() + INTERRUPT_TIME
