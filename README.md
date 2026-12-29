@@ -61,6 +61,8 @@ $ cicvm ui
 
 The first `up` boots the CIC, which takes one to three minutes. If several VMs start together, one boots and they all resume from the same snapshot. Each VM then runs independently. Use `reboot` to test what survives a power cut.
 
+To try a second installer from the same starting point, run `cicvm -n second up --snapshot clean`. The new VM loads `clean` directly and leaves the first VM alone.
+
 | Command | |
 | --- | --- |
 | `up` `down` `pause` `reboot` `ls` | power |

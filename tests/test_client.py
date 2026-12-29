@@ -47,6 +47,16 @@ def test_capture_preserves_partial_results_and_bounds_the_log(tmp_path, monkeypa
     assert info["errors"] == {"screen": "no display", "status": "no response"}
 
 
+def test_named_snapshot_start_cannot_be_ignored_by_an_older_service():
+    vm = client.Client("one")
+    vm.call = Mock()
+    vm.start(snapshot="my-file")
+    vm.call.assert_called_once_with("POST", "/api/vms/one/snapshots/my-file/start", None)
+    with pytest.raises(ValueError):
+        vm.start(cold=True, snapshot="name")
+    vm.call.assert_called_once()
+
+
 def test_stalled_service_does_not_trigger_a_second_launch(monkeypatch):
     monkeypatch.setattr(client, "_port_free", lambda port: False)
     connection = Mock()

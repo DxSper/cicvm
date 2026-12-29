@@ -177,12 +177,15 @@ def activity(vm: Client, args) -> None:
 def up(vm: Client, args) -> None:
     status = next((s for s in vm.list() if s["name"] == vm.vm), None)
     if status and status["state"] == "ready":
+        if args.snapshot is not None:
+            raise ValueError(f"{vm.vm} is already running. Use snap load {args.snapshot} to replace its state")
         if status["paused"]:
             vm.resume()
             return emit(args, vm.status(), f"{vm.vm} is running again")
         return emit(args, status, f"{vm.vm} is already running")
     start = time.monotonic()
-    emit(args, vm.start(args.cold), f"{vm.vm} is ready ({time.monotonic() - start:.1f} s)")
+    result = vm.start(snapshot=args.snapshot) if args.snapshot is not None else vm.start(args.cold)
+    emit(args, result, f"{vm.vm} is ready ({time.monotonic() - start:.1f} s)")
 
 
 def down(vm: Client, args) -> None:
@@ -803,7 +806,9 @@ def parser() -> argparse.ArgumentParser:
             .add_subparsers(metavar="COMMAND", required=True)
 
     c = add(commands, "up", up, "start a VM and wait until it is usable")
-    c.add_argument("--cold", action="store_true", help="boot instead of resuming the 'ready' snapshot")
+    boot = c.add_mutually_exclusive_group()
+    boot.add_argument("--cold", action="store_true", help="boot instead of resuming the 'ready' snapshot")
+    boot.add_argument("--snapshot", metavar="NAME", help="start a stopped VM directly from this snapshot")
     add(commands, "down", down, "stop a VM")
     add(commands, "pause", pause, "freeze a VM, which then uses no processor; any command resumes it")
     add(commands, "resume", resume, "let a paused VM run again")

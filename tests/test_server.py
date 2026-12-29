@@ -23,6 +23,18 @@ def test_missing_setup_is_explained(http):
     assert (event["agent"], event["command"], event["state"]) == ("bob", "cicvm up", "failed")
 
 
+def test_start_from_a_snapshot_has_its_own_route_and_activity(app, http, monkeypatch):
+    def start(machine, *, snapshot):
+        machine.loaded = snapshot
+        machine.state = "ready"
+
+    monkeypatch.setattr(VM, "start", start)
+    response = http.post("/api/vms/red/snapshots/clean/start", headers={"X-Agent": "ana"})
+    assert response.status_code == 200 and response.json()["snapshot"] == "clean"
+    event, = http.get("/api/activity").json()
+    assert (event["agent"], event["command"], event["state"]) == ("ana", "cicvm -n red up --snapshot clean", "done")
+
+
 def test_snapshot_list_distinguishes_empty_from_unavailable(app, http, monkeypatch):
     route = "/api/vms/default/snapshots"
     response = http.get(route)

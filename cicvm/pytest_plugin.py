@@ -48,7 +48,8 @@ def cicvm(request: pytest.FixtureRequest) -> Client:
     request.addfinalizer(stop)
     if directory := request.config.getoption("--cicvm-artifacts"):
         request.node.stash[_CAPTURE] = (vm, directory)
-    vm.start()
     if snapshot := request.config.getoption("--cicvm-snapshot"):
-        vm.restore(snapshot)
+        vm.start(snapshot=snapshot)
+    else:
+        vm.start()
     return vm

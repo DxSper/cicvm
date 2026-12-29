@@ -100,7 +100,9 @@ function render() {
   for (const control of document.querySelectorAll("aside button, aside input, #prompt input")) control.disabled = !ready;
   for (const button of document.querySelectorAll("#pause, #reboot, aside form button, .plugged button")) button.disabled = !ready || busy;
   for (const button of document.querySelectorAll("#snapshots button")) {
-    button.disabled = busy || (button.className !== "verify" && !ready) || button.closest("li").ariaBusy === "true";
+    const allowed = button.classList.contains("verify") ||
+      (button.classList.contains("start-snapshot") ? state === "off" || state === "failed" : ready);
+    button.disabled = busy || !allowed || button.closest("li").ariaBusy === "true";
   }
 
   if (!ready) {
@@ -456,10 +458,14 @@ async function loadSnapshots() {
     const item = document.createElement("li");
     const url = `/snapshots/${encodeURIComponent(snapshot)}`;
     const created = new Date(info.created * 1000).toLocaleString();
+    // Keep the action bound to the label. A stale Start button must never restore a running VM.
+    const load = status.state === "ready"
+      ? element("button", "Restore", { ariaLabel: `Restore ${snapshot}`, onclick: () => act("POST", `${url}/restore`) })
+      : element("button", "Start", { className: "start-snapshot", ariaLabel: `Start from ${snapshot}`, onclick: () => act("POST", `${url}/start`) });
     item.append(
       element("span", snapshot, { className: snapshot === status.snapshot ? "loaded" : "", title: `${snapshot} · ${created}` }),
       element("small", `${Math.ceil(info.size / 1048576)} MiB`, { title: created }),
-      element("button", "Restore", { ariaLabel: `Restore ${snapshot}`, onclick: () => act("POST", `${url}/restore`) }),
+      load,
       element("button", "Verify", { className: "verify", ariaLabel: `Verify ${snapshot}`, onclick: () => verifySnapshot(item, `${url}/verify`) }),
       element("button", "Delete", { ariaLabel: `Delete ${snapshot}`, onclick: () => act("DELETE", url) }),
       element("output", "", { ariaLabel: `Verification of ${snapshot}` }));

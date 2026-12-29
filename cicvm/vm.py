@@ -162,8 +162,10 @@ class VM:
 
     # ---- power
 
-    def start(self, cold: bool = False) -> None:
-        """Resume from the "ready" snapshot, or boot and take it."""
+    def start(self, cold: bool = False, *, snapshot: str | None = None) -> None:
+        """Resume a named snapshot directly, or use the shared initial boot."""
+        if cold and snapshot is not None:
+            raise VMError("cannot boot cold and start from a snapshot")
         with self.reserve("start"):
             if self.alive:
                 raise VMError(f"{self.name} is already running")
@@ -171,15 +173,18 @@ class VM:
             self.paths.check()
             self.state, self.error = "starting", ""
             try:
-                ready = self._snapshot_file(READY_SNAPSHOT)
-                if cold or not ready.is_file():
+                source = self._snapshot_file(READY_SNAPSHOT if snapshot is None else snapshot)
+                if snapshot is not None:
+                    if not source.is_file():
+                        raise VMError(f"no snapshot named {snapshot}")
+                elif cold or not source.is_file():
                     with FIRST_BOOT:
                         if self._stopped:
                             raise VMError(f"{self.name} was stopped")
-                        if cold or not ready.is_file():
-                            self._create_ready(ready)
+                        if cold or not source.is_file():
+                            self._create_ready(source)
                 self._launch()
-                self._read_snapshot(ready)
+                self._read_snapshot(source)
             except Exception as e:
                 self._shutdown()
                 self.state, self.error = "failed", str(e)

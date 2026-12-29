@@ -35,6 +35,39 @@ def running(app, monkeypatch):
     return machine
 
 
+def test_direct_start_reads_only_the_requested_snapshot(app, monkeypatch):
+    machine = app.state.fleet.get("test", create=True)
+    monkeypatch.setattr(Paths, "snapshots", lambda self: self.home)
+    monkeypatch.setattr(Paths, "check", lambda self: None)
+    file = machine.paths.home / "custom.snap"
+    file.touch()
+    machine._launch = Mock()
+    machine._read_snapshot = Mock()
+    machine._create_ready = Mock(side_effect=AssertionError("unexpected cold boot"))
+    machine.start(snapshot="custom")
+    machine._launch.assert_called_once_with()
+    machine._read_snapshot.assert_called_once_with(file)
+    assert machine.state == "ready" and not (file.parent / "ready.snap").exists()
+
+
+@pytest.mark.parametrize("name", ["missing", "nul", ""])
+def test_bad_start_snapshot_never_falls_back_to_ready_or_boot(app, monkeypatch, name):
+    machine = app.state.fleet.get("test", create=True)
+    monkeypatch.setattr(Paths, "snapshots", lambda self: self.home)
+    monkeypatch.setattr(Paths, "check", lambda self: None)
+    machine._launch = Mock(side_effect=AssertionError("launched an engine"))
+    machine._create_ready = Mock(side_effect=AssertionError("unexpected cold boot"))
+    with pytest.raises(VMError, match="snapshot"):
+        machine.start(snapshot=name)
+    assert not machine.alive and machine.state == "failed"
+
+
+def test_direct_start_does_not_interrupt_a_running_vm(running):
+    with pytest.raises(VMError, match="already running"):
+        running.start(snapshot="other")
+    assert running.state == "ready" and running.alive
+
+
 def test_parallel_first_starts_share_one_boot(app, monkeypatch):
     machines = [app.state.fleet.get(name, create=True) for name in ("red", "blue", "green")]
     folder = machines[0].paths.home

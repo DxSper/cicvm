@@ -14,6 +14,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
+from .limits import valid_snapshot
 from .locks import try_lock
 from .paths import VM_NAME, Paths
 from .phone import ANDROID_AUTO
@@ -173,7 +174,15 @@ class Client:
     def status(self) -> dict:
         return self._vm("GET")
 
-    def start(self, cold: bool = False) -> dict:
+    def start(self, cold: bool = False, *, snapshot: str | None = None) -> dict:
+        """Start from the shared ready state or directly from a named snapshot."""
+        if snapshot is not None:
+            if cold:
+                raise ValueError("cannot boot cold and start from a snapshot")
+            if not valid_snapshot(snapshot):
+                raise ValueError(f"not a valid snapshot name: {snapshot}")
+            # A distinct route keeps older services from silently ignoring the requested state.
+            return self._vm("POST", f"/snapshots/{quote(snapshot, safe='')}/start")
         return self._vm("POST", "/start", {"cold": cold})
 
     def reboot(self) -> dict:

@@ -204,6 +204,14 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
             vm.reboot()
         return vm.status()
 
+    @app.post("/api/vms/{name}/snapshots/{snapshot}/start", tags=["power", "snapshots"])
+    def start_snapshot(name: str, snapshot: str, agent: Agent = "") -> dict:
+        """Start a stopped VM directly from the selected snapshot. Never fall back to another state."""
+        vm = fleet.get(name, create=True)
+        with do(name, agent, f"up --snapshot {snapshot}"):
+            vm.start(snapshot=snapshot)
+        return vm.status()
+
     @app.post("/api/vms/{name}/pause", tags=["power"])
     def pause(name: str, agent: Agent = "") -> dict:
         """Freeze the VM: it uses no processor until the next operation, which resumes it."""

@@ -33,6 +33,23 @@ def test_a_script_waits_from_where_the_last_wait_ended(vm, tmp_path):
     assert vm.calls == ["menu", ("a b", 100), ("c", 150)]
 
 
+def test_up_from_a_snapshot_never_replaces_a_live_vm_or_wakes_it(vm, monkeypatch, capsys):
+    monkeypatch.setattr(Client, "list", lambda self: [{"name": self.vm, "state": "ready", "paused": True}])
+    monkeypatch.setattr(Client, "resume", lambda self: vm.calls.append("resume"))
+    monkeypatch.setattr(Client, "start", lambda self, **kw: vm.calls.append(kw))
+    assert cli.main(["up", "--snapshot", "clean"]) == cli.FAILED
+    assert "snap load" in capsys.readouterr().err and not vm.calls
+    monkeypatch.setattr(Client, "list", lambda self: [])
+    assert cli.main(["up", "--snapshot", "clean"]) == 0
+    assert vm.calls == [{"snapshot": "clean"}]
+
+
+def test_cold_and_named_start_are_exclusive(vm):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["up", "--cold", "--snapshot", "clean"])
+    assert exc.value.code == 2 and not vm.calls
+
+
 def test_play_routes_each_step_to_its_own_vm_and_agent(vm, tmp_path, monkeypatch):
     script = tmp_path / "commands"
     script.write_text("key menu\n-n right --agent helper key push\n--vm right key back\nkey up")

@@ -30,7 +30,7 @@ def test_each_test_has_a_vm_of_its_own(pytester, vms):
     run(pytester, "--cicvm-snapshot", "clean").assert_outcomes(passed=1, failed=1)
     first, second = vms
     assert first.vm != second.vm
-    start = [call.ensure_service(), call.start(), call.restore("clean")]
+    start = [call.ensure_service(), call.start(snapshot="clean")]
     assert first.method_calls == [*start, call.press("menu"), call.stop()]
     assert second.method_calls == [*start, call.stop()]
 
@@ -64,7 +64,7 @@ def test_failure_during_restore_can_be_inspected_even_when_capture_also_fails(py
 
     def broken(name, agent):
         vm = make(name, agent)
-        vm.restore.side_effect = ApiError(409, {"error": "no snapshot"})
+        vm.start.side_effect = ApiError(409, {"error": "no snapshot"})
         vm.capture.side_effect = OSError("files unavailable")
         return vm
 

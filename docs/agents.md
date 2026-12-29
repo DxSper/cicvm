@@ -39,6 +39,8 @@ exit $status
 
 Unplug the stick, network adapter and phone before `snap save` or `snap load`. A snapshot restores memory, CPU, devices, flash, hard disk and EEPROM. All VMs share snapshots. A different engine, firmware or set of simulated car devices requires new snapshots. `cicvm snap prune` removes the old pairs.
 
+Start another VM from the saved state with `cicvm -n second up --snapshot clean`. This reads only `clean`, even if `ready` is missing. A missing or damaged snapshot fails the start. If the VM is already running or paused, the command leaves it alone. Use `snap load` to replace a running VM's state. In the web interface the snapshot button reads **Start** when the VM is off and **Restore** when it is running.
+
 `cicvm snap verify clean` checks the saved files without starting or resuming a VM. In Python, call `vm.verify_snapshot("clean")`. A damaged pair fails before the engine reads it.
 
 - Use `cicvm --json snap verify --all` to check every entry in `snap ls`. It returns an array, includes an `error` field for each failed check and exits with 125 if any failed.
@@ -180,7 +182,7 @@ def test_installer(cicvm):
     assert cicvm.wait("installed", start=0, timeout=300)[0]
 ```
 
-`pytest --cicvm-snapshot clean` starts every test from that snapshot.
+`pytest --cicvm-snapshot clean` starts every test directly from that snapshot, just like `vm.start(snapshot="clean")` in Python. The HTTP equivalent is `POST /api/vms/{name}/snapshots/{snapshot}/start`.
 
 `pytest --cicvm-artifacts cicvm-artifacts` takes the same [failure files](#inspect-a-failure) before cleanup on a test or setup failure. Passing tests leave no files. The fixture still tries to stop the VM after a failed start. A failed stop is reported as a teardown error unless the VM is already gone.
 
