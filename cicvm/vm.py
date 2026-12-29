@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import struct
 import tarfile
 import tempfile
@@ -409,11 +410,19 @@ class VM:
     # ---- snapshots
 
     def snapshots(self) -> dict[str, dict]:
+        self.paths.check()
+        folder = self.paths.snapshots()
         found = {}
-        with contextlib.suppress(OSError):
-            for file in sorted(self.paths.snapshots().glob("*.snap")):
-                with contextlib.suppress(FileNotFoundError):        # another VM may delete it
-                    about = file.stat()
+        try:
+            files = sorted(folder.iterdir())
+        except FileNotFoundError:
+            return found
+        for file in files:
+            if not file.match("*.snap"):
+                continue
+            with contextlib.suppress(FileNotFoundError):        # another VM may delete it
+                about = file.stat()
+                if stat.S_ISREG(about.st_mode):
                     found[file.stem] = {"size": about.st_size, "created": about.st_mtime}
         return found
 

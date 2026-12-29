@@ -571,11 +571,25 @@ def snap_save(vm: Client, args) -> None:
     vm.save(args.snapshot)
 
 
-def snap_verify(vm: Client, args) -> None:
-    result = vm.verify_snapshot(args.snapshot)
-    check = "checksum verified" if result["sha256"] else "layout checked (older snapshot without a checksum)"
-    recovery = " using backup metadata" if result["backup"] else ""
-    emit(args, result, f"{args.snapshot} {check}{recovery}")
+def snap_verify(vm: Client, args) -> int:
+    results, lines = [], []
+    failed = False
+    for name in vm.snapshots() if args.all else [args.snapshot]:
+        try:
+            result = vm.verify_snapshot(name)
+        except ApiError as e:
+            if not args.all:
+                raise
+            results.append({"name": name, "error": str(e)})
+            lines.append(f"{name} FAILED  {e}")
+            failed = True
+            continue
+        results.append(result)
+        check = "checksum verified" if result["sha256"] else "layout checked (older snapshot without a checksum)"
+        recovery = " using backup metadata" if result["backup"] else ""
+        lines.append(f"{name} {check}{recovery}")
+    emit(args, results if args.all else results[0], "\n".join(lines) or "no snapshots")
+    return FAILED if failed else 0
 
 
 def snap_load(vm: Client, args) -> None:
@@ -592,6 +606,10 @@ def snap_prune(vm: Client, args) -> None:
     paths.check()
     old = paths.stale_snapshots()
     freed = size_mb(old)
+    if args.dry_run:
+        files = [str(file.relative_to(paths.home)) for file in sorted(old)]
+        emit(args, {"files": files, "size_mb": freed}, "\n".join([*files, f"{freed} MB would be freed"]))
+        return
     for file in old:
         file.unlink()
     for folder in {file.parent for file in old}:
@@ -761,11 +779,15 @@ def parser() -> argparse.ArgumentParser:
     snap = nested("snap", "snapshots of a running VM")
     add(snap, "ls", snap_ls, "list snapshots")
     for name, action, summary in (("save", snap_save, "take a snapshot"), ("load", snap_load, "go back to a snapshot"),
-                                  ("verify", snap_verify, "check both files without loading a snapshot"),
                                   ("rm", snap_rm, "delete a snapshot")):
         add(snap, name, action, summary).add_argument("snapshot", metavar="NAME")
 
-    add(snap, "prune", snap_prune, "delete the snapshots of another engine, firmware or car, which cannot be loaded")
+    c = add(snap, "verify", snap_verify, "check snapshots without loading them")
+    check = c.add_mutually_exclusive_group(required=True)
+    check.add_argument("snapshot", nargs="?", metavar="NAME")
+    check.add_argument("--all", action="store_true", help="check every snapshot listed by snap ls")
+    c = add(snap, "prune", snap_prune, "delete snapshots of another engine, firmware or car")
+    c.add_argument("--dry-run", action="store_true", help="list files and space that would be freed without deleting")
 
     eeprom = nested("eeprom", "the emulated EEPROM")
     c = add(eeprom, "read", eeprom_read, "print bytes")

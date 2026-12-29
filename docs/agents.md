@@ -40,6 +40,8 @@ Unplug the stick, network adapter and phone before `snap save` or `snap load`. A
 
 `cicvm snap verify clean` checks the saved files without starting or resuming a VM. In Python, call `vm.verify_snapshot("clean")`. A damaged pair fails before the engine reads it.
 
+- Use `cicvm --json snap verify --all` to check every entry in `snap ls`. It returns an array, includes an `error` field for each failed check and exits with 125 if any failed.
+- Before removing snapshots from older setups, preview the exact files and total size with `cicvm snap prune --dry-run`.
 - Back up the `.snap` and `.json` files together. From 1.14.2, a SHA-256 checksum covers both the machine state and the metadata. A copy can have a different modification time.
 - Older snapshots get a layout and metadata check only. Preserve the modification time of 1.14.1 snapshots. Load one and save under a new name to add a checksum.
 - If an interrupted save left a matching `.json.bak`, verification reports that it used the backup. Load the snapshot and save under a new name before removing the old files.

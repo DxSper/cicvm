@@ -23,6 +23,31 @@ def test_missing_setup_is_explained(http):
     assert (event["agent"], event["command"], event["state"]) == ("bob", "cicvm up", "failed")
 
 
+def test_snapshot_list_distinguishes_empty_from_unavailable(app, http, monkeypatch):
+    route = "/api/vms/default/snapshots"
+    response = http.get(route)
+    assert response.status_code == 503
+    assert "engine not found" in response.json()["error"]
+    paths = app.state.fleet.paths
+    paths.firmware.mkdir()
+    for file in (paths.engine, paths.ifs, paths.flash):
+        file.write_bytes(b"test")
+    assert http.get(route).json() == {}
+    folder = paths.snapshots()
+    folder.mkdir(parents=True)
+    (folder / "directory.snap").mkdir()
+    (folder / "clean.snap").write_bytes(b"backup")
+    assert list(http.get(route).json()) == ["clean"]
+
+    def deny(self):
+        raise PermissionError("backup drive offline")
+
+    monkeypatch.setattr(type(folder), "iterdir", deny)
+    response = http.get(route)
+    assert response.status_code == 500
+    assert "backup drive offline" in response.json()["error"]
+
+
 @pytest.mark.parametrize("method, path, body, status", [
     ("GET", "/api/vms/none", None, 404),
     ("POST", "/api/vms/none/run", {"command": "ls"}, 404),

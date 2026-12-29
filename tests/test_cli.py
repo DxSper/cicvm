@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -97,6 +98,36 @@ def test_verify_explains_the_legacy_check(vm, monkeypatch, capsys):
     assert cli.main(["snap", "verify", "old"]) == 0
     result = capsys.readouterr().out
     assert "without a checksum" in result and "backup metadata" in result
+    assert not vm.calls
+
+
+def test_verify_all_continues_after_an_error(vm, monkeypatch, capsys):
+    def verify(self, name):
+        vm.calls.append(name)
+        if name == "bad":
+            raise ApiError(400, {"error": "checksum mismatch"})
+        return {"name": name, "sha256": "abc", "backup": False}
+
+    monkeypatch.setattr(Client, "snapshots", lambda self: {"bad": {}, "clean": {}})
+    monkeypatch.setattr(Client, "verify_snapshot", verify)
+    assert cli.main(["--json", "snap", "verify", "--all"]) == cli.FAILED
+    bad, clean = json.loads(capsys.readouterr().out)
+    assert bad == {"name": "bad", "error": "checksum mismatch"}
+    assert clean["sha256"] == "abc"
+    assert vm.calls == ["bad", "clean"]
+
+
+def test_verify_all_with_no_snapshots(vm, monkeypatch, capsys):
+    monkeypatch.setattr(Client, "snapshots", lambda self: {})
+    assert cli.main(["--json", "snap", "verify", "--all"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+@pytest.mark.parametrize("names", [[], ["--all", "clean"], ["clean", "--all"]])
+def test_verify_needs_one_name_or_all(vm, names):
+    with pytest.raises(SystemExit) as error:
+        cli.main(["snap", "verify", *names])
+    assert error.value.code == 2
     assert not vm.calls
 
 

@@ -441,8 +441,17 @@ async function verifySnapshot(item, url) {
 
 async function loadSnapshots() {
   const request = ++listing;
-  const found = await api("GET", "/snapshots").catch(() => null);
-  if (!found || request !== listing) return;
+  let found;
+  try {
+    found = await api("GET", "/snapshots");
+  } catch (error) {
+    if (request !== listing) return;
+    const item = document.createElement("li");
+    item.append(element("output", error.message, { className: "failed" }));
+    $("#snapshots").replaceChildren(item);
+    return;
+  }
+  if (request !== listing) return;
   $("#snapshots").replaceChildren(...Object.entries(found).map(([snapshot, info]) => {
     const item = document.createElement("li");
     const url = `/snapshots/${encodeURIComponent(snapshot)}`;
