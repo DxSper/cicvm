@@ -1,10 +1,30 @@
-"""A lock that several readers can hold at once."""
+"""Coordinate snapshot readers and exclusive work across local processes."""
 
 from __future__ import annotations
 
 import contextlib
+import errno
+import os
 import threading
 from collections.abc import Iterator
+from typing import BinaryIO
+
+
+def try_lock(file: BinaryIO) -> bool:
+    """Take a nonblocking, exclusive lock until this open file is closed."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+            file.seek(0)
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        if e.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+            return False
+        raise
+    return True
 
 
 class SharedLock:

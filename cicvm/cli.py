@@ -826,7 +826,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.action in (serve, setup):
             return args.action(args)
-        if args.action not in (quit_service, record):
+        if args.action not in (quit_service, record, snap_prune):
             vm.ensure_service()
         return args.action(vm, args) or 0
     except ApiError as e:

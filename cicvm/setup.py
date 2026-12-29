@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
-import os
 import shutil
 import tempfile
 import urllib.request
@@ -14,6 +13,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from . import __version__
+from .locks import try_lock
 from .paths import ENGINE_EXE, ENGINE_STAMP, FIRMWARE_FILES, INSTALLING, Paths, SetupError
 
 REPOSITORY = "https://github.com/DxSper/cicvm"
@@ -31,16 +31,8 @@ def _stage(folder: Path) -> Iterator[Path]:
     """Keep the original files until the last replacement succeeds, including the version stamp."""
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / ".cicvm.lock").open("a+b") as lock:
-        try:
-            if os.name == "nt":
-                import msvcrt
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as e:
-            raise SetupError(f"another setup is updating {folder}") from e
+        if not try_lock(lock):
+            raise SetupError(f"another setup is updating {folder}")
         staging = Path(tempfile.mkdtemp(prefix=".cicvm-", dir=folder))
         keep = False
         try:

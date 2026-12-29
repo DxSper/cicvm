@@ -1,11 +1,16 @@
-from unittest.mock import Mock
+import os
+import socket
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock, call
 
 import pytest
 
-from cicvm import client
+from cicvm import cli, client
 
 
 def test_stalled_service_does_not_trigger_a_second_launch(monkeypatch):
+    monkeypatch.setattr(client, "_port_free", lambda port: False)
     connection = Mock()
     connection.return_value.getresponse.side_effect = TimeoutError
     spawn = Mock()
@@ -19,5 +24,97 @@ def test_stalled_service_does_not_trigger_a_second_launch(monkeypatch):
 
 
 def test_absent_service_is_not_running(monkeypatch):
+    monkeypatch.setattr(client, "_port_free", lambda port: False)
     monkeypatch.setattr(client.Client, "_request", Mock(side_effect=ConnectionRefusedError))
     assert not client.Client().running()
+
+
+def test_port_check_releases_the_port_and_respects_a_listener():
+    with socket.create_server((client.HOST, 0)) as listener:
+        port = listener.getsockname()[1]
+        assert not client._port_free(port)
+    assert client._port_free(port)
+    assert client._port_free(port)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows waits for a refusal on loopback")
+def test_idle_windows_service_does_not_need_a_connection(monkeypatch):
+    probe = Mock(return_value=True)
+    monkeypatch.setattr(client, "_port_free", probe)
+    service = client.Client(port=24415)
+    service.health = Mock()
+    assert not service.running()
+    probe.assert_called_once_with(24415)
+    service.health.assert_not_called()
+
+
+@pytest.mark.parametrize("reply", [b"{}", b"[]", b"no service", b'{"version":"123"}'])
+def test_unrelated_response_cannot_trigger_a_launch_or_a_quit(monkeypatch, reply):
+    monkeypatch.setattr(client, "_port_free", lambda port: False)
+    request, spawn = Mock(return_value=reply), Mock()
+    monkeypatch.setattr(client.Client, "_request", request)
+    monkeypatch.setattr(client.subprocess, "Popen", spawn)
+    assert cli.main(["quit"]) == cli.FAILED
+    with pytest.raises(ConnectionError, match="health report"):
+        client.Client().ensure_service()
+    assert request.call_args_list == [call("GET", "/api/health", None)] * 2
+    spawn.assert_not_called()
+
+
+def test_concurrent_clients_start_one_service(tmp_path, monkeypatch):
+    monkeypatch.setenv("CICVM_HOME", str(tmp_path))
+    count = 5
+    barrier = threading.Barrier(count)
+    launched = threading.Event()
+    launches = []
+
+    def run(_):
+        service = client.Client()
+        def start(home):
+            launches.append(home)
+            launched.set()
+        service.running = launched.is_set
+        service._start_service = start
+        barrier.wait(timeout=5)
+        service.ensure_service()
+
+    with ThreadPoolExecutor(count) as pool:
+        list(pool.map(run, range(count)))
+    assert launches == [tmp_path]
+
+
+def test_relative_paths_survive_the_service_working_directory(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.chdir(tmp_path)
+    values = {"CICVM_HOME": "home", "CICVM_ENGINE": "engine", "CICVM_FIRMWARE": "my images"}
+    for key, value in values.items():
+        monkeypatch.setenv(key, value)
+    launch = Mock()
+    monkeypatch.setattr(client.subprocess, "Popen", launch)
+    service = client.Client()
+    service.running = Mock(return_value=True)
+    service._start_service(home)
+    options = launch.call_args.kwargs
+    assert options["cwd"] == home
+    assert all(options["env"][key] == str(tmp_path / value) for key, value in values.items())
+    assert all(os.environ[key] == value for key, value in values.items())
+
+
+def test_quit_waits_until_a_restart_can_bind_the_port(monkeypatch):
+    service = client.Client()
+    service.call = Mock(return_value={})
+    free = Mock(side_effect=[False, False, True])
+    monkeypatch.setattr(client, "_port_free", free)
+    service.quit()
+    service.call.assert_called_once_with("POST", "/api/quit")
+    assert free.call_count == 3
+
+
+def test_quit_reports_a_port_that_does_not_close(monkeypatch):
+    service = client.Client(port=12345)
+    service.call = Mock(return_value={})
+    monkeypatch.setattr(client, "_port_free", lambda port: False)
+    monkeypatch.setattr(client, "STOP_TIMEOUT", 0)
+    with pytest.raises(TimeoutError, match="12345"):
+        service.quit()

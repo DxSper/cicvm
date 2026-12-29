@@ -6,6 +6,7 @@ import contextlib
 import http.client
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -13,6 +14,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
+from .locks import try_lock
 from .paths import Paths
 from .phone import ANDROID_AUTO
 
@@ -21,6 +23,21 @@ DEFAULT_PORT = 7785
 START_TIMEOUT = 20
 HEALTH_TIMEOUT = 3
 RIVAL_TIMEOUT = 3      # another client may have started the service first
+STOP_TIMEOUT = 5
+
+
+def _port_free(port: int) -> bool:
+    """A refused connection on Windows can take two seconds. An unused local port binds at once."""
+    with socket.socket() as test:
+        if os.name == "nt":
+            test.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            test.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            test.bind((HOST, port))
+        except OSError:
+            return False
+        return True
 
 
 class ApiError(RuntimeError):
@@ -42,12 +59,18 @@ class Client:
     # ---- transport
 
     def running(self) -> bool:
+        if os.name == "nt" and _port_free(self.port):
+            return False
         try:
-            self._request("GET", "/api/health")
+            health = self.health()
         except ConnectionRefusedError:
             return False
         except TimeoutError as e:
             raise TimeoutError(f"the service on port {self.port} did not answer in {HEALTH_TIMEOUT} s") from e
+        except ValueError:
+            health = None
+        if not isinstance(health, dict) or not {"version", "home", "engine", "firmware", "problems"} <= health.keys():
+            raise ConnectionError(f"the service on port {self.port} did not return a cicvm health report")
         return True
 
     def ensure_service(self) -> None:
@@ -55,12 +78,27 @@ class Client:
             return
         home = Paths.locate().home
         home.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + START_TIMEOUT
+        with (home / f".service-{self.port}.lock").open("a+b") as lock:
+            while not try_lock(lock):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"another client is still starting the service on port {self.port}")
+                time.sleep(0.05)
+            if not self.running():
+                self._start_service(home)
+
+    def _start_service(self, home: Path) -> None:
+        # The service starts in its own home, so make relative paths independent of the new directory.
+        env = os.environ.copy()
+        for key in ("CICVM_HOME", "CICVM_ENGINE", "CICVM_FIRMWARE"):
+            if value := env.get(key):
+                env[key] = os.path.abspath(value)
         flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
         with open(home / "service.log", "ab") as log:
             process = subprocess.Popen(
                 [sys.executable, "-m", "cicvm", "serve", "--port", str(self.port)],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=home,
-                creationflags=flags, start_new_session=os.name != "nt")
+                creationflags=flags, start_new_session=os.name != "nt", env=env)
         deadline = time.monotonic() + START_TIMEOUT
         while not self.running():
             if process.poll() is not None:
@@ -116,6 +154,11 @@ class Client:
 
     def quit(self) -> None:
         self.call("POST", "/api/quit")
+        deadline = time.monotonic() + STOP_TIMEOUT
+        while not _port_free(self.port):
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"the service did not release port {self.port} in {STOP_TIMEOUT} s")
+            time.sleep(0.025)
 
     # ---- one VM
 
