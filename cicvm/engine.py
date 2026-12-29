@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import json
 import os
 import socket
 import subprocess
@@ -38,40 +39,63 @@ class EngineError(RuntimeError):
 
 
 class Monitor:
-    """QEMU's human monitor. One command at a time."""
-
-    PROMPT = b"(qemu) "
+    """Run one monitor command at a time over QMP, without the terminal's line editor."""
 
     def __init__(self, connection: socket.socket):
         self._socket = connection
         self._lock = threading.Lock()
-        self._read(START_TIMEOUT)
+        self._pending = bytearray()
+        try:
+            if "QMP" not in self._read(START_TIMEOUT):
+                raise EngineError("no QMP greeting from the engine")
+            self._execute("qmp_capabilities", {}, START_TIMEOUT)
+        except Exception:
+            self.close()
+            raise
 
-    def _read(self, timeout: float) -> bytes:
+    def _read(self, timeout: float) -> dict:
         deadline = time.monotonic() + timeout
-        data = b""
-        while not data.endswith(self.PROMPT):
+        while True:
             left = deadline - time.monotonic()
             if left <= 0:
                 raise TimeoutError("timed out")
+            if (end := self._pending.find(b"\n")) >= 0:
+                line = self._pending[:end]
+                del self._pending[:end + 1]
+                try:
+                    reply = json.loads(line)
+                except ValueError as e:
+                    raise EngineError("invalid QMP reply") from e
+                if not isinstance(reply, dict):
+                    raise EngineError("invalid QMP reply")
+                if "event" not in reply:
+                    return reply
+                continue
             self._socket.settimeout(left)
-            chunk = self._socket.recv(1 << 20)
+            chunk = self._socket.recv(65536)
             if not chunk:
                 raise EngineError("the engine closed its monitor")
-            data += chunk
-        return data
+            self._pending.extend(chunk)
+
+    def _execute(self, name: str, arguments: dict, timeout: float):
+        request = json.dumps({"execute": name, "arguments": arguments}).encode()
+        self._socket.settimeout(timeout)
+        self._socket.sendall(request + b"\n")
+        reply = self._read(timeout)
+        if "error" in reply:
+            raise EngineError(reply["error"]["desc"])
+        if "return" not in reply:
+            raise EngineError("missing QMP result")
+        return reply["return"]
 
     def __call__(self, command: str, timeout: float = 120) -> str:
         with self._lock:
             try:
-                self._socket.sendall(command.encode() + b"\n")
-                reply = self._read(timeout)
+                reply = self._execute("human-monitor-command", {"command-line": command}, timeout)
             except OSError as e:
                 self._socket.close()    # a late reply would answer the next command
                 raise EngineError(f"the engine did not answer {command.split()[0]}: {e}") from e
-        # Drop the echoed command line and the next prompt.
-        body = reply.split(b"\n", 1)[1][:-len(self.PROMPT)]
-        return body.decode("latin-1").replace("\r", "").strip()
+        return reply.replace("\r", "").strip()
 
     def checked(self, command: str) -> str:
         """For the cic_* commands, which report OK or ERROR."""
@@ -140,7 +164,7 @@ class Engine:
         command = [
             str(paths.engine), "-M", "cic", "-m", str(RAM_MB), "-display", "none",
             "-accel", f"tcg,tb-size={JIT_CACHE_MB}",
-            "-monitor", f"tcp:{LOOPBACK}:{monitor}",
+            "-qmp", f"tcp:{LOOPBACK}:{monitor}",
             "-chardev", serial.format(id="gps", port=self.gps_port), "-serial", "chardev:gps",
             "-chardev", serial.format(id="shell", port=self.shell_port), "-serial", "chardev:shell",
             "-serial", f"file:{(rundir / LOG).as_posix()}",

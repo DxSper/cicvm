@@ -45,8 +45,7 @@ READY_SNAPSHOT = "ready"
 FIRST_BOOT = threading.Lock()   # one VM creates the initial snapshot, the others resume it
 SNAPSHOT_FILES = SharedLock()   # a snapshot is two files, shared by every VM
 SNAPSHOT_NAME = re.compile(r"\w[\w.-]{0,63}")
-MONITOR_LINE = 4095             # characters; the monitor cuts longer lines
-MONITOR_CHUNK = 1024            # bytes
+FAULT_BYTES = 511              # e2p_mem_ctl in cic_pci.c, excluding its final NUL
 FLASH_HEADER = 0x1000
 FLASH_ATTEMPTS = 10
 _FAULT = r"(?:pass|fail|fail_next|nak|drop|trunc N|pause N|fail_addr N N)".replace("N", r"(?:0x[\da-fA-F]+|\d+)")
@@ -849,8 +848,10 @@ class VM:
             self._set_eeprom(address, data)
 
     def _set_eeprom(self, address: int, data: bytes) -> None:
-        for i in range(0, len(data), MONITOR_CHUNK):
-            self._engine.monitor.checked(f"cic_e2p set {address + i:#x} {data[i:i + MONITOR_CHUNK].hex()}")
+        if data:
+            reply = self._engine.monitor.checked(f"cic_e2p set {address:#x} {data.hex()}")
+            if reply != f"cic_e2p: OK set {len(data)}":
+                raise VMError(f"incomplete EEPROM write: {reply}")
 
     @staticmethod
     def _check_range(address: int, length: int) -> None:
@@ -861,10 +862,10 @@ class VM:
         """Arm faults for the guest's next writes and restart the trace. Empty: none."""
         if not FAULTS.fullmatch(directives):
             raise VMError(f"not a valid fault: {directives}")
-        command = " ".join(["cic_e2p arm", *directives.split()])
-        if len(command) > MONITOR_LINE:
+        faults = " ".join(directives.split())
+        if len(faults.encode()) > FAULT_BYTES:
             raise VMError("too many faults at once")
-        self._require().monitor.checked(command)
+        self._require().monitor.checked(f"cic_e2p arm {faults}".rstrip())
 
     def eeprom_trace(self) -> list[str]:
         return self._require().monitor.checked("cic_e2p trace").splitlines()[:-1]

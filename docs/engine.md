@@ -82,6 +82,8 @@ The CIC takes the ignition as off when it has not heard about it for 5 seconds, 
 
 ## Monitor commands
 
+cicvm sends these commands through QEMU's JSON monitor (QMP) using `human-monitor-command`. This avoids the interactive terminal's redraws and sends even an 8 KiB EEPROM write in one request. The client skips asynchronous events while waiting for the reply.
+
 | Command | Purpose |
 | --- | --- |
 | `cic_snap save\|load\|write FILE\|read FILE\|verify\|info` | snapshot in memory, or to a file |

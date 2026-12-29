@@ -9,7 +9,7 @@ from cicvm import vm as vm_module
 from cicvm.guest import CommandTimeout
 from cicvm.locks import SharedLock
 from cicvm.paths import Paths
-from cicvm.vm import EEPROM_SIZE, MONITOR_CHUNK, VMError, unfit_for_windows
+from cicvm.vm import EEPROM_SIZE, VMError, unfit_for_windows
 
 
 @pytest.fixture
@@ -206,22 +206,33 @@ def test_reboot_preserves_storage_and_trip_and_removes_snapshot(running):
     assert not any(p.exists() for p in (flash, disk, snapshot, snapshot.with_suffix(".json")))
 
 
-def test_eeprom_chunking_at_end_of_chip_and_no_partial_overflow(running):
-    data = bytes(i % 251 for i in range(MONITOR_CHUNK + 3))
+@pytest.mark.parametrize("size", [1027, EEPROM_SIZE])
+def test_eeprom_one_command_and_no_partial_overflow(running, size):
+    data = bytes(i % 251 for i in range(size))
     address = EEPROM_SIZE - len(data)
     checked = running._engine.monitor.checked
 
+    checked.return_value = f"cic_e2p: OK set {size}"
     running.eeprom_write(address, data)
-
-    assert checked.call_args_list == [
-        call(f"cic_e2p set {address:#x} {data[:MONITOR_CHUNK].hex()}"),
-        call(f"cic_e2p set {address + MONITOR_CHUNK:#x} {data[MONITOR_CHUNK:].hex()}"),
-    ]
+    checked.assert_called_once_with(f"cic_e2p set {address:#x} {data.hex()}")
 
     checked.reset_mock()
     with pytest.raises(VMError, match="outside"):
         running.eeprom_write(address + 1, data)
     checked.assert_not_called()
+
+
+def test_eeprom_short_write_is_reported(running):
+    running._engine.monitor.checked.return_value = "cic_e2p: OK set 8"
+    with pytest.raises(VMError, match="incomplete EEPROM write"):
+        running.eeprom_write(0, bytes(16))
+
+
+def test_fault_sequence_must_fit_the_engine_buffer(running):
+    with pytest.raises(VMError, match="too many faults"):
+        running.eeprom_faults("pass;" * 102 + "fail")
+    running._engine.monitor.checked.assert_not_called()
+    running.eeprom_faults("pass;" * 101 + "fail")
 
 
 def test_failed_usb_mount_ejects_device_and_allows_retry(running, tmp_path, monkeypatch):
