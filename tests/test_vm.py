@@ -10,6 +10,7 @@ from unittest.mock import Mock, call
 import pytest
 
 from cicvm import vm as vm_module
+from cicvm.engine import EngineError
 from cicvm.guest import CommandTimeout
 from cicvm.locks import SharedLock
 from cicvm.paths import Paths
@@ -363,12 +364,74 @@ def test_failed_usb_mount_ejects_device_and_allows_retry(running, tmp_path, monk
         running.plug(image)
 
     assert running.stick is None
-    assert running._engine.monitor.call_args_list[-2:] == [
-        call("device_del stick1"),
-        call("drive_del stick1-image"),
-    ]
+    running._engine.monitor.assert_called_with("device_del stick1")
     assert running.plug(image) == "/mnt/umass0"
     assert running._stick == "stick2"
+
+
+def test_a_rejected_image_never_waits_for_a_mount(running, tmp_path):
+    image = tmp_path / "usb image.img"
+    image.write_bytes(b"image")
+    running._paths = Mock(return_value=set())
+    running._new_path = Mock()
+    running._engine.monitor.add_drive.side_effect = EngineError("cannot open image")
+    with pytest.raises(EngineError, match="cannot open"):
+        running.plug(image)
+    running._new_path.assert_not_called()
+    running._engine.monitor.assert_not_called()
+    assert running.stick is None
+
+
+def test_device_failure_releases_the_image(running, tmp_path):
+    image = tmp_path / "usb.img"
+    image.write_bytes(b"image")
+    running._paths = Mock(return_value=set())
+    running._engine.monitor.side_effect = ["Error: no free USB port", ""]
+    with pytest.raises(VMError, match="no free USB port"):
+        running.plug(image)
+    running._engine.monitor.add_drive.assert_called_once_with("stick1-image", image.resolve())
+    running._engine.monitor.assert_called_with("drive_del stick1-image")
+    assert running.stick is None
+
+
+def test_failed_usb0_link_unmounts_and_ejects_the_stick(running, tmp_path):
+    image = tmp_path / "usb.img"
+    image.write_bytes(b"image")
+    running._paths = Mock(return_value=set())
+    running._new_path = Mock(return_value="/mnt/umass0")
+    running._sh = Mock()
+    running._shell.run.return_value = "/fs/usb0 is in use", 1
+    with pytest.raises(VMError, match="usb0 is in use"):
+        running.plug(image, usb0=True)
+    running._sh.assert_called_with("umount /mnt/umass0")
+    running._engine.monitor.assert_called_with("device_del stick1")
+    assert running.stick is None
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_unplug_checks_only_its_own_usb0_link(running, linked, tmp_path):
+    image = tmp_path / "usb.img"
+    image.write_bytes(b"image")
+    running._new_path = Mock(return_value="/mnt/umass0")
+    running._paths = Mock(return_value=set())
+    running._shell.run.return_value = "", 0
+    running.plug(image, usb0=linked)
+    running._shell.run.reset_mock()
+    running.unplug()
+    commands = [c.args[0] for c in running._shell.run.call_args_list]
+    assert commands[0] == "cd /; sync; umount /mnt/umass0"
+    assert any("rm -f /fs/usb0" in cmd and "/mnt/umass0" in cmd for cmd in commands) == linked
+    assert running.last_image == image.resolve() and running.stick is None
+
+
+def test_eject_waits_only_until_qnx_sees_the_removal(running, monkeypatch):
+    sleep = Mock()
+    monkeypatch.setattr(vm_module.time, "sleep", sleep)
+    running._paths = Mock(side_effect=[{"stick", "other"}, {"other"}])
+    running._eject("stick1", {"stick", "other"})
+    assert running._paths.call_count == 2
+    sleep.assert_called_once_with(0.05)
+    running._engine.monitor.assert_called_once_with("device_del stick1")
 
 
 def test_network_info_failure_detaches_adapter(running, monkeypatch):

@@ -64,6 +64,8 @@ Short transfers use the serial port and a compressed tar archive. The CIC checks
 - `/tmp` is in memory and holds no folders: copy its files one by one.
 - In Git Bash, start the paths of the CIC with `//`: it rewrites `/mnt/hbuser`.
 - To test an installer, use a stick: it is what the car will see.
+- Quote Windows image paths containing spaces. On Windows, cicvm uses the short file name for an image with accents if the engine needs it. If that volume has no short names, use a folder or an ASCII path.
+- `usb plug --usb0` refuses to replace an existing file or live link. Unplug removes the temporary link only if it still points at that stick.
 
 ## What did my installer change?
 

@@ -593,27 +593,43 @@ class VM:
                 raise VMError(f"neither a folder nor a disk image: {source}")
             before = self._paths(MOUNTS)
             stick = self._insert(image)
+            mount = ""
             try:
                 mount = self._new_path(MOUNTS, before, "the CIC did not mount the USB stick")
+                if usb0:
+                    # Older releases could leave their link behind. Keep any unrelated file or link.
+                    self._guest('if test -L /fs/usb0 && ! test -e /fs/usb0; then '
+                                'case "$(ls -ld /fs/usb0)" in *" -> /mnt/umass"[0-9]*) rm -f /fs/usb0;; esac; fi; '
+                                'if test -e /fs/usb0 || test -L /fs/usb0; then echo "/fs/usb0 is in use"; false; '
+                                f'else ln -sP {shlex.quote(mount)} /fs/usb0; fi')
             except Exception:
+                if mount:
+                    with contextlib.suppress(ShellError, OSError):
+                        self._sh(f"umount {shlex.quote(mount)}")
                 self._eject(stick)
                 raise
-            self._stick, self.stick = stick, {"source": str(source), "image": str(image), "mount": mount}
-            if usb0:
-                self._sh(f"rm -f /fs/usb0; ln -sP {self.stick['mount']} /fs/usb0")
-            return self.stick["mount"]
+            self._stick = stick
+            self.stick = {"source": str(source), "image": str(image), "mount": mount, "usb0": usb0}
+            return mount
 
     def _insert(self, image: Path) -> str:
         self._sticks += 1
         stick = f"stick{self._sticks}"
-        self._engine.monitor(f"drive_add 0 if=none,id={stick}-image,file={image.as_posix()},format=raw")
-        self._engine.monitor(f"device_add usb-storage,id={stick},drive={stick}-image")
+        self._engine.monitor.add_drive(f"{stick}-image", image)
+        try:
+            self._attach(f"device_add usb-storage,id={stick},drive={stick}-image")
+        except Exception:
+            self._engine.monitor(f"drive_del {stick}-image")
+            raise
         return stick
 
-    def _eject(self, stick: str) -> None:
-        self._engine.monitor(f"device_del {stick}")
-        time.sleep(1.5)         # the guest has to notice before the image goes away
-        self._engine.monitor(f"drive_del {stick}-image")
+    def _eject(self, stick: str, devices: set[str] | None = None) -> None:
+        # QEMU deletes the drive with the device. Wait for QNX to notice before reusing a USB port.
+        self._attach(f"device_del {stick}")
+        deadline = time.monotonic() + 1.5
+        with contextlib.suppress(ShellError, OSError):
+            while devices and time.monotonic() < deadline and devices <= self._paths(DISKS):
+                time.sleep(0.05)
 
     def _paths(self, pattern: str) -> set[str]:
         return set(self._shell.run(f"echo {pattern}")[0].split()) - {pattern}
@@ -632,10 +648,17 @@ class VM:
             self._require()
             if not self.stick:
                 raise VMError("no USB stick is plugged in")
-            self._sh(f"cd /; sync; umount {self.stick['mount']}")
-            self._eject(self._stick)
-            self.last_image = Path(self.stick["image"])
-            self.stick = None
+            devices = self._paths(DISKS)
+            mount = shlex.quote(self.stick["mount"])
+            self._sh(f"cd /; sync; umount {mount}")
+            try:
+                if self.stick["usb0"]:
+                    self._sh('if test -L /fs/usb0; then case "$(ls -ld /fs/usb0)" in '
+                             f'*" -> "{mount}) rm -f /fs/usb0;; esac; fi')
+            finally:
+                self._eject(self._stick, devices)
+                self.last_image = Path(self.stick["image"])
+                self.stick = None
 
     # ---- copies
 
@@ -711,13 +734,14 @@ class VM:
         """Run the CIC's tar on a USB disk that holds an archive instead of a file system."""
         before = self._paths(DISKS)
         stick = self._insert(archive)
+        disk = ""
         try:
             disk = self._new_path(DISKS, before, "the CIC did not find the USB disk")
             member = f" -- {shlex.quote(name)}" if name else ""
             self._guest(f"tar {options} -b 256 -f {disk} -C {shlex.quote(str(folder))}{member}"
                         " && sync", COPY_TIMEOUT)
         finally:
-            self._eject(stick)
+            self._eject(stick, {disk} if disk else None)
 
     def _guest(self, command: str, timeout: float = 60) -> str:
         output, status = self._shell.run(command, timeout)

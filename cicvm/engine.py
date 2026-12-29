@@ -104,6 +104,13 @@ class Monitor:
             raise EngineError(reply or f"no reply to {command}")
         return reply
 
+    def add_drive(self, name: str, image: Path) -> None:
+        """Quote the whole option string for the monitor and commas inside it for the block driver."""
+        options = f"if=none,id={name},file={_quote(_drive_path(image))},format=raw"
+        reply = self(f"drive_add 0 {json.dumps(options, ensure_ascii=False)}")
+        if reply.splitlines()[-1:] != ["OK"]:
+            raise EngineError(reply or f"the engine did not open {image}")
+
     def close(self) -> None:
         self._socket.close()
 
@@ -232,3 +239,14 @@ class Engine:
 
 def _quote(path: Path) -> str:
     return path.as_posix().replace(",", ",,")
+
+
+def _drive_path(path: Path) -> Path:
+    """The Windows block driver opens the monitor's UTF-8 bytes with the system code page."""
+    if os.name == "nt" and not str(path).isascii() and ctypes.windll.kernel32.GetACP() != 65001:
+        short = ctypes.create_unicode_buffer(32768)
+        size = ctypes.windll.kernel32.GetShortPathNameW(str(path), short, len(short))
+        if 0 < size < len(short) and short.value.isascii():
+            return Path(short.value)
+        raise EngineError(f"the engine needs an ASCII path for {path.name}, move the image or plug a folder")
+    return path

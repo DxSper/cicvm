@@ -1,6 +1,7 @@
 import json
 import threading
 from collections import deque
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -73,6 +74,18 @@ def test_qmp_negotiates_and_skips_events_between_and_inside_reads():
     ]
     with pytest.raises(engine.EngineError, match="no such device"):
         monitor("device_del missing")
+
+
+def test_drive_add_quotes_the_options_and_escapes_the_image_name():
+    monitor = Mock(return_value="OK")
+    engine.Monitor.add_drive(monitor, "stick1-image", Path("test images/a,b.img"))
+    monitor.assert_called_once_with('drive_add 0 "if=none,id=stick1-image,file=test images/a,,b.img,format=raw"')
+
+
+@pytest.mark.parametrize("reply", ["Error: image locked", "drive_add: invalid arguments\nTry help", ""])
+def test_drive_add_reports_an_error_before_waiting_for_a_mount(reply):
+    with pytest.raises(engine.EngineError):
+        engine.Monitor.add_drive(Mock(return_value=reply), "stick1-image", Path("unreadable.img"))
 
 
 @pytest.mark.parametrize("greeting", [b"", b"not-json\n", b"{}\n", b"[]\n"])
