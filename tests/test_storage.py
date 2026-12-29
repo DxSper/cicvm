@@ -23,6 +23,11 @@ def test_changed_files():
     assert storage.parse(BEFORE)["/mnt/HBpersistence/link -> /mnt/x"].startswith("l")
 
 
+def test_control_character_in_name_is_not_a_line_break():
+    listing = BEFORE.replace("gone", "before\x85after").replace("\n", "\r\n")
+    assert "/mnt/HBpersistence/before\x85after" in storage.parse(listing)
+
+
 def test_eeprom_ranges():
     after = bytearray(256)
     after[3] = after[9] = after[100] = 1

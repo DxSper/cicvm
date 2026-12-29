@@ -93,9 +93,9 @@ sh 'test -f /mnt/HBpersistence/app/start.sh'
 ```
 
 - `sleep` is the only extra word. `#` starts a comment.
-- A `wait` also sees what the lines before it caused, back to the previous `wait`.
+- A script can start with `up` even when the VM does not exist yet. A `wait` sees lines since the previous `wait` or the start of the script. After a reboot, it searches the new log from the beginning.
 - The whole file is checked before the first line runs.
-- `expect` waits up to 10 seconds for the display to look like a picture taken by `shot`. `--region` leaves out what changes, such as the clock. Pictures that move, such as a highlight fading in, need some `--tolerance`.
+- `expect` waits up to 10 seconds for the display to look like a picture taken by `shot`. Use `-t 0` for one comparison. A `--region X,Y,W,H` must fit inside both pictures. Pictures that move, such as a highlight fading in, need some `--tolerance`.
 
 ## From Python
 

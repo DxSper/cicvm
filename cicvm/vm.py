@@ -42,6 +42,7 @@ MOUNTS, DISKS = "/mnt/umass*", "/dev/umass/*"
 COPY_TIMEOUT = 900
 COPY_ROOM = 16 << 20           # bytes; the end of an archive, and what `du` does not count
 READY_SNAPSHOT = "ready"
+FIRST_BOOT = threading.Lock()   # one VM creates the initial snapshot, the others resume it
 SNAPSHOT_FILES = SharedLock()   # a snapshot is two files, shared by every VM
 SNAPSHOT_NAME = re.compile(r"\w[\w.-]{0,63}")
 MONITOR_LINE = 4095             # characters; the monitor cuts longer lines
@@ -107,7 +108,6 @@ class VM:
         self._shell: Shell | None = None
         self._lock = threading.RLock()
         self._pausing = threading.Lock()
-        self._eeprom = threading.Lock()     # a long write takes several commands
         self._power = threading.RLock()     # held while an engine starts or the VM is stopped for good
         self._stopped = False
         self._saved_car: list = []
@@ -178,11 +178,11 @@ class VM:
             try:
                 ready = self._snapshot_file(READY_SNAPSHOT)
                 if cold or not ready.is_file():
-                    with self._kept("disk") as blank:
-                        blank.write_bytes(disk.build())
-                        self._boot(disk_image=blank)
-                        self._baseline = self._storage()
-                        self._write_snapshot(ready)
+                    with FIRST_BOOT:
+                        if self._stopped:
+                            raise VMError(f"{self.name} was stopped")
+                        if cold or not ready.is_file():
+                            self._create_ready(ready)
                 self._launch()
                 self._read_snapshot(ready)
             except Exception as e:
@@ -190,6 +190,13 @@ class VM:
                 self.state, self.error = "failed", str(e)
                 raise
             self.state = "ready"
+
+    def _create_ready(self, ready: Path) -> None:
+        with self._kept("disk") as blank:
+            blank.write_bytes(disk.build())
+            self._boot(disk_image=blank)
+            self._baseline = self._storage()
+            self._write_snapshot(ready)
 
     @contextlib.contextmanager
     def _kept(self, kind: str):
@@ -442,29 +449,51 @@ class VM:
         beside = partial.with_suffix(".json.tmp")
         try:
             monitor.checked(f"cic_snap write {partial.as_posix()}")
-            beside.write_text(json.dumps({"car": self._saved_car, "storage": self._baseline}))
-            with SNAPSHOT_FILES:
-                partial.replace(target)
-                beside.replace(target.with_suffix(".json"))
-                self._loaded_file = target.stat().st_mtime_ns
+            stamp = partial.stat().st_mtime_ns
+            beside.write_text(json.dumps({"car": self._saved_car, "storage": self._baseline, "mtime_ns": stamp}))
+            self._publish_snapshot(partial, beside, target)
+            self._loaded_file = stamp
         finally:
             for file in (partial, beside):
                 with contextlib.suppress(OSError):
                     file.unlink(missing_ok=True)
         self.loaded = target.stem
 
+    @staticmethod
+    def _publish_snapshot(partial: Path, beside: Path, target: Path) -> None:
+        """Replace the large file last. Only the small metadata file needs a backup."""
+        metadata = target.with_suffix(".json")
+        backup = metadata.with_suffix(".json.bak")
+        with SNAPSHOT_FILES:
+            previous = metadata.exists()
+            if previous:
+                metadata.replace(backup)
+            try:
+                beside.replace(metadata)
+                partial.replace(target)
+            except OSError:
+                if previous:
+                    backup.replace(metadata)
+                else:
+                    metadata.unlink(missing_ok=True)
+                raise
+            if previous:
+                with contextlib.suppress(OSError):
+                    backup.unlink()
+
     def restore(self, name: str) -> None:
         with self.reserve(f"restore {name}"):
             self._require()
             self._require_nothing_plugged()
             file = self._snapshot_file(name)
-            if name == self.loaded and file.is_file() and file.stat().st_mtime_ns == self._loaded_file:
-                self._engine.monitor.checked("cic_snap load")
-                self.car.state = self._saved_car
-                self.video.cut()
-                self._shell.drain()
-            else:
-                self._read_snapshot(file)
+            with SNAPSHOT_FILES.shared():
+                if name == self.loaded and file.is_file() and file.stat().st_mtime_ns == self._loaded_file:
+                    self._engine.monitor.checked("cic_snap load")
+                    self.car.state = self._saved_car
+                    self.video.cut()
+                    self._shell.drain()
+                    return
+            self._read_snapshot(file)
 
     def _read_snapshot(self, file: Path) -> None:
         if not file.is_file():
@@ -483,11 +512,14 @@ class VM:
             try:
                 beside = json.loads(file.with_suffix(".json").read_text())
                 saved_car = beside["car"]
-            except (OSError, ValueError, KeyError) as e:
+                stamp = file.stat().st_mtime_ns
+                if beside.get("mtime_ns", stamp) != stamp:
+                    raise ValueError("the engine state and metadata are from different saves")
+            except (OSError, ValueError, KeyError, TypeError) as e:
                 raise VMError(f"the snapshot {file.stem} is damaged: {e}") from e
             self.loaded = ""
             self._engine.monitor.checked(f"cic_snap read {file.as_posix()}")
-            self._loaded_file = file.stat().st_mtime_ns
+            self._loaded_file = stamp
         self._saved_car, self._baseline = saved_car, beside.get("storage")
         self.car.state = self._saved_car
         self.video.cut()
@@ -798,8 +830,9 @@ class VM:
 
     def eeprom_read(self, address: int, length: int) -> bytes:
         self._check_range(address, length)
-        self._require()
-        return self._read_eeprom(address, length)
+        with self.reserve("read EEPROM"):
+            self._require()
+            return self._read_eeprom(address, length)
 
     def _read_eeprom(self, address: int, length: int) -> bytes:
         reply = self._engine.monitor.checked(f"cic_e2p get {address:#x} {length}")
@@ -811,8 +844,8 @@ class VM:
     def eeprom_write(self, address: int, data: bytes) -> None:
         """Set the emulated chip directly, without the guest."""
         self._check_range(address, len(data))
-        self._require()
-        with self._eeprom:
+        with self.reserve("write EEPROM"):
+            self._require()
             self._set_eeprom(address, data)
 
     def _set_eeprom(self, address: int, data: bytes) -> None:

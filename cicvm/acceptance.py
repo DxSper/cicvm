@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-import contextlib
 import secrets
 import socket
 import struct
 import tempfile
 import time
-import zlib
+from http.client import HTTPException
+from io import BytesIO
 from pathlib import Path
+
+from PIL import Image
 
 from .client import ApiError, Client
 
@@ -38,15 +40,10 @@ def expect(what: str, found, wanted) -> None:
 
 def is_blank(png: bytes) -> bool:
     """Whether every pixel is the same, or the file is not a PNG."""
-    data, at = b"", 8
-    while at < len(png):
-        length = int.from_bytes(png[at:at + 4], "big")
-        if png[at + 4:at + 8] == b"IDAT":
-            data += png[at + 8:at + 8 + length]
-        at += length + 12
     try:
-        return len(set(zlib.decompress(data))) < 8
-    except zlib.error:
+        with Image.open(BytesIO(png), formats=["PNG"]) as image:
+            return all(low == high for low, high in image.convert("RGB").getextrema())
+    except OSError:
         return True
 
 
@@ -64,20 +61,27 @@ class Acceptance:
                  self.reboot, self.restore]
         if not reboot:
             steps.remove(self.reboot)
+        passed = False
         try:
             for step in steps:
                 start = time.monotonic()
                 try:
                     step()
-                except (ApiError, Failed, OSError) as e:
+                except (ApiError, Failed, OSError, HTTPException) as e:
                     self.report(step.__name__, False, time.monotonic() - start, str(e))
                     return False
                 self.report(step.__name__, True, time.monotonic() - start, step.__doc__)
-            return True
+            passed = True
         finally:
+            errors = []
             for clean in (lambda: self.vm.delete_snapshot(self.snapshot), self.vm.stop):
-                with contextlib.suppress(ApiError, OSError):
+                try:
                     clean()
+                except (ApiError, OSError, HTTPException) as e:
+                    errors.append(str(e))
+            if passed and errors:
+                self.report("cleanup", False, 0, "; ".join(errors))
+        return not errors
 
     def sh(self, command: str, status: int = 0) -> str:
         output, found = self.vm.run(command)
@@ -136,7 +140,8 @@ class Acceptance:
         port = self.vm.connect([(0, FTP)])["ports"][str(FTP)]
         with socket.create_connection(("127.0.0.1", port), 10) as connection:
             connection.settimeout(20)
-            expect("FTP greeting", connection.recv(4), b"220 ")
+            with connection.makefile("rb") as stream:
+                expect("FTP greeting", stream.read(4), b"220 ")
         self.vm.disconnect()
 
     def controls(self) -> None:

@@ -49,6 +49,13 @@ def integer(text: str) -> int:
     return int(text, 0)
 
 
+def duration(text: str) -> float:
+    value = float(text)
+    if not 0 <= value <= threading.TIMEOUT_MAX:
+        raise ValueError("not a duration")
+    return value
+
+
 def size_mb(files: list[Path]) -> int:
     return sum(f.stat().st_size for f in files) >> 20
 
@@ -271,10 +278,9 @@ def play(vm: Client, args) -> int:
         try:
             words = shlex.split(text, comments=True)
             if words[:1] == ["sleep"]:
-                seconds = float(words[1])
-                if not 0 <= seconds <= threading.TIMEOUT_MAX:
-                    raise ValueError("not a duration")
-                steps.append((text, seconds))
+                if len(words) != 2:
+                    raise ValueError("sleep takes one duration")
+                steps.append((text, duration(words[1])))
             elif words:
                 step = commands.parse_args((["--json"] if args.json else []) + words)
                 if step.action in (serve, setup, play):
@@ -283,7 +289,13 @@ def play(vm: Client, args) -> int:
         except (ValueError, IndexError, SystemExit) as e:
             reason = "" if isinstance(e, SystemExit) else f" ({e})"     # argparse has printed it
             raise ValueError(f"{args.file}:{number}: {text.strip()}{reason}") from None
-    offset = end_of_log(vm)
+    offset = 0
+    if any(not isinstance(s, float) and s.action is wait and s.start is None for _, s in steps):
+        try:
+            offset = vm.status().get("log", 0)
+        except ApiError as e:
+            if e.status != 404:       # the script may start the VM itself
+                raise
     for text, step in steps:
         if not args.json:
             print(f"> {text.strip()}", flush=True)
@@ -297,14 +309,9 @@ def play(vm: Client, args) -> int:
             return status
         if waits:
             offset = step.start
+        elif step.action in (down, reboot):
+            offset = 0
     return 0
-
-
-def end_of_log(vm: Client) -> int:
-    offset, text = 0, " "
-    while text:
-        text, offset = vm.log(offset)
-    return offset
 
 
 def rectangle(text: str) -> tuple[int, int, int, int]:
@@ -322,7 +329,10 @@ def expect(vm: Client, args) -> int:
 
     def load(source) -> Image.Image:
         with Image.open(source) as image:
-            return image.convert("RGB").crop(args.region or (0, 0, *image.size))
+            if args.region and (args.region[2] > image.width or args.region[3] > image.height):
+                raise ValueError(f"region extends outside the {image.width}x{image.height} picture")
+            rgb = image.convert("RGB")
+            return rgb.crop(args.region) if args.region else rgb
 
     wanted = load(args.file)
     deadline = time.monotonic() + args.timeout
@@ -347,6 +357,8 @@ def shot(vm: Client, args) -> None:
 def video(vm: Client, args) -> None:
     pieces = vm.video(args.timeout)
     first = next(pieces, b"")           # without a picture, an older file stays
+    if not first:
+        raise ValueError("the video ended before the first picture")
     size = len(first)
     with open(args.file, "wb") as file, contextlib.suppress(KeyboardInterrupt):
         file.write(first)
@@ -679,7 +691,7 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--region", type=rectangle, metavar="X,Y,W,H", help="compare only this part")
     c.add_argument("--tolerance", type=tolerance, default=0, metavar="N",
                    help="accepted difference of colour, 0 to 255")
-    c.add_argument("-t", "--timeout", type=float, default=10, metavar="S")
+    c.add_argument("-t", "--timeout", type=duration, default=10, metavar="S")
     c = add(commands, "play", play, "run a script whose lines are cicvm commands, until one fails")
     c.add_argument("file")
     c = add(commands, "video", video, "record what the CIC sends to its video decoder, until it stops or Ctrl+C")

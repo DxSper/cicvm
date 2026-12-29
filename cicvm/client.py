@@ -19,6 +19,7 @@ from .phone import ANDROID_AUTO
 HOST = "127.0.0.1"
 DEFAULT_PORT = 7785
 START_TIMEOUT = 20
+HEALTH_TIMEOUT = 3
 RIVAL_TIMEOUT = 3      # another client may have started the service first
 
 
@@ -43,8 +44,10 @@ class Client:
     def running(self) -> bool:
         try:
             self._request("GET", "/api/health")
-        except OSError:
+        except ConnectionRefusedError:
             return False
+        except TimeoutError as e:
+            raise TimeoutError(f"the service on port {self.port} did not answer in {HEALTH_TIMEOUT} s") from e
         return True
 
     def ensure_service(self) -> None:
@@ -68,7 +71,8 @@ class Client:
 
     @contextlib.contextmanager
     def _open(self, method: str, path: str, body: dict | None = None) -> Iterator[http.client.HTTPResponse]:
-        connection = http.client.HTTPConnection(HOST, self.port, timeout=None if method != "GET" else 1000)
+        timeout = HEALTH_TIMEOUT if path == "/api/health" else 1000
+        connection = http.client.HTTPConnection(HOST, self.port, timeout=timeout if method == "GET" else None)
         try:
             connection.request(method, path, None if body is None else json.dumps(body),
                                {"Content-Type": "application/json", "X-Agent": self.agent})

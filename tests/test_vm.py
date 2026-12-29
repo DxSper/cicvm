@@ -1,4 +1,5 @@
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock, call
 
@@ -29,6 +30,37 @@ def running(app, monkeypatch):
     return machine
 
 
+def test_parallel_first_starts_share_one_boot(app, monkeypatch):
+    machines = [app.state.fleet.get(name, create=True) for name in ("red", "blue", "green")]
+    folder = machines[0].paths.home
+    ready = folder / "ready.snap"
+    monkeypatch.setattr(Paths, "snapshots", lambda self: folder)
+    monkeypatch.setattr(Paths, "check", lambda self: None)
+    waiting = threading.Barrier(len(machines))
+    lock = threading.Lock()
+
+    class Gate:
+        def __enter__(self):
+            waiting.wait(timeout=5)
+            lock.acquire()
+
+        def __exit__(self, *_):
+            lock.release()
+
+    monkeypatch.setattr(vm_module, "FIRST_BOOT", Gate())
+    create = Mock(side_effect=lambda path: path.touch())
+    for machine in machines:
+        machine._create_ready = create
+        machine._launch = Mock()
+        machine._read_snapshot = Mock()
+    with ThreadPoolExecutor(len(machines)) as pool:
+        list(pool.map(lambda machine: machine.start(), machines))
+    create.assert_called_once_with(ready)
+    for machine in machines:
+        machine._read_snapshot.assert_called_once_with(ready)
+        assert machine.state == "ready"
+
+
 def test_failed_snapshot_overwrite_preserves_previous_pair(running, monkeypatch):
     target = running._snapshot_file("clean")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -51,11 +83,50 @@ def test_failed_snapshot_overwrite_preserves_previous_pair(running, monkeypatch)
     assert metadata.read_text() == '{"car": [9]}'
 
 
-def test_damaged_snapshot_is_rejected_before_engine_load(running):
+@pytest.mark.parametrize("existing", [True, False])
+@pytest.mark.parametrize("suffix", [".json", ".snap"])
+def test_snapshot_replace_failure_never_mixes_generations(running, monkeypatch, existing, suffix):
+    target = running._snapshot_file("clean")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    metadata = target.with_suffix(".json")
+    if existing:
+        target.write_bytes(b"old engine state")
+        metadata.write_text('{"car": [9]}')
+    running._storage = Mock(return_value={"files": {}, "eeprom": "00"})
+
+    def monitor(command):
+        if command.startswith("cic_snap write "):
+            Path(command.removeprefix("cic_snap write ")).write_bytes(b"new engine state")
+
+    replace = Path.replace
+
+    def fail_publish(src, dest):
+        if dest == target.with_suffix(suffix) and src.name.endswith(".tmp"):
+            raise PermissionError("locked file")
+        return replace(src, dest)
+
+    running._engine.monitor.checked.side_effect = monitor
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", fail_publish)
+        with pytest.raises(PermissionError, match="locked file"):
+            running.save("clean")
+    if existing:
+        assert target.read_bytes() == b"old engine state"
+        assert metadata.read_text() == '{"car": [9]}'
+    else:
+        assert not target.exists() and not metadata.exists()
+    assert running.loaded == ""
+    running.save("clean")
+    assert target.read_bytes() == b"new engine state"
+    assert set(target.parent.iterdir()) == {target, metadata}
+
+
+@pytest.mark.parametrize("bad", ['{"storage": {}}', 'null', '{"car": [9], "mtime_ns": 1}'])
+def test_damaged_snapshot_is_rejected_before_engine_load(running, bad):
     target = running._snapshot_file("broken")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(b"snapshot")
-    target.with_suffix(".json").write_text('{"storage": {}}')
+    target.with_suffix(".json").write_text(bad)
     running.loaded = "clean"
     running._baseline = {"files": {}, "eeprom": "aa"}
 

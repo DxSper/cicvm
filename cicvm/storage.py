@@ -14,7 +14,8 @@ NEAR = 16       # bytes: closer EEPROM changes make one range
 def parse(listing: str) -> dict[str, str]:
     """Path -> what identifies its state, from `ls -laR`."""
     files, folder = {}, ""
-    for line in listing.splitlines():
+    for line in listing.split("\n"):
+        line = line.removesuffix("\r")
         if line.startswith("/") and line.endswith(":"):
             folder = line[:-1]
         elif entry := ENTRY.fullmatch(line):

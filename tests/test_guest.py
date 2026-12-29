@@ -99,6 +99,35 @@ def test_exit_gives_its_status(ksh):
     assert shell.run("echo bye; exit 7", 5) == ("bye\n", 7)
 
 
+def test_exit_text_in_command_or_output_is_not_a_status(ksh):
+    shell, replies = ksh
+    replies["echo _X_97_"] = ("_X_97_\r\n", 0)
+    assert shell.run("echo _X_97_", 5) == ("_X_97_\n", 0)
+
+
+@pytest.mark.parametrize("reply", [b"_E12345678_127_", b"_X_127_\r\n# "])
+def test_markers_split_across_serial_reads(monkeypatch, reply):
+    monkeypatch.setattr("cicvm.guest.secrets.token_hex", lambda _: "12345678")
+    shell = Shell.__new__(Shell)
+    output = b"x" * 100_000
+    chunks = iter([output] + [bytes([byte]) for byte in reply])
+
+    class Serial:
+        def settimeout(self, timeout):
+            self.timeout = timeout
+
+        def sendall(self, line):
+            assert b"_E''12345678_" in line
+
+        def recv(self, size):
+            if not self.timeout:
+                raise BlockingIOError
+            return next(chunks)
+
+    shell._socket = Serial()
+    assert shell.run("large") == (output.decode(), 127)
+
+
 def test_console_wait(tmp_path):
     log = tmp_path / "console.log"
     log.write_bytes(b"first\r\nsecond value=1\r\npartial val")

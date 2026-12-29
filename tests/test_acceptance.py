@@ -1,20 +1,36 @@
-import struct
-import zlib
+from http.client import IncompleteRead
+from io import BytesIO
+from unittest.mock import Mock
+
+from PIL import Image
 
 from cicvm.acceptance import Acceptance, is_blank
 from cicvm.client import ApiError, Client
 
 
 def png(pixels: bytes) -> bytes:
-    data = zlib.compress(pixels)
-    return b"\x89PNG\r\n\x1a\n" + b"".join(
-        struct.pack(">I", len(body)) + kind + body + bytes(4) for kind, body in ((b"IDAT", data), (b"IEND", b"")))
+    out = BytesIO()
+    Image.frombytes("L", (len(pixels), 1), pixels).save(out, "PNG")
+    return out.getvalue()
 
 
 def test_blank_display():
     assert is_blank(png(bytes(1000)))
     assert is_blank(b"not a picture")
     assert not is_blank(png(bytes(range(256))))
+    assert not is_blank(png(b"\0\xff"))
+
+
+def test_cleanup_failure_still_stops_the_vm_and_fails_the_trial():
+    report = Mock()
+    trial = Acceptance(Client(), report)
+    trial.vm = Mock()
+    trial.vm.delete_snapshot.side_effect = IncompleteRead(b"")
+    for step in ("boot", "save", "usb", "copies", "changes", "network", "controls", "reboot", "restore"):
+        setattr(trial, step, lambda: None)
+    assert not trial.run()
+    trial.vm.stop.assert_called_once()
+    assert report.call_args.args[:2] == ("cleanup", False)
 
 
 def test_a_failed_step_ends_the_trial_and_cleans_up():

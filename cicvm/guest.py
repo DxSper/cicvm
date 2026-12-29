@@ -43,7 +43,8 @@ class Shell:
 
     # The first shell belongs to the start-up script, which goes on when it ends. The trap keeps Ctrl+C from ending it.
     NEST = b"trap : INT; while :; do ksh; echo _X''_$?_; done\n"
-    EXITED = re.compile(rb"_X_(\d+)_")
+    EXITED = re.compile(rb"_X_(\d{1,3})_\r{0,2}\n# ")
+    OVERLAP = 64         # more than the longest marker split across two serial reads
     INTERRUPT = b"\x03"
     # ksh is back at its prompt without having run the command.
     REFUSED = re.compile(rb"(syntax error: [^\r\n]*)\r*\n(?:\[\d+\] [^\n]*\n)*# $")
@@ -62,7 +63,7 @@ class Shell:
         # The command cannot guess the mark. Quotes split it in the typed line, so that its echo cannot match.
         mark = secrets.token_hex(4).encode()
         echo = b"_E''%s_$?_" % mark
-        end = re.compile(rb"_E%s_(\d+)_" % mark)
+        end = re.compile(rb"_E%s_(\d{1,3})_" % mark)
         # A signal during dup2 makes ksh lose its standard output: say so on the other one, and restore it.
         lost = b"_L%s_" % mark
         rescue = b" || { echo _L''%s_ >&2; exec >&2; }" % mark
@@ -72,8 +73,8 @@ class Shell:
         # With eval, ksh reads every line before it runs one, and "&" or "#" may end the command.
         typed = b"eval '%s'; echo " % command.encode().replace(b"'", b"'\\''")
         self._socket.sendall(typed + echo + rescue + b"\n")
-        data, deadline = b"", time.monotonic() + timeout
-        while not (match := end.search(data) or self.EXITED.search(data)):
+        data, deadline = bytearray(), time.monotonic() + timeout
+        while True:
             left = deadline - time.monotonic()
             if left <= 0:
                 self._interrupt()
@@ -86,14 +87,16 @@ class Shell:
                 continue
             if not chunk:
                 raise ShellError("the VM closed its shell")
-            data += chunk
-            if lost in data:
+            start = max(0, len(data) - self.OVERLAP)
+            data.extend(chunk)
+            if data.find(lost, start) >= 0:
                 raise LostOutput(f"the CIC's shell lost the output of: {command} (it works again)")
-            if refused := self.REFUSED.search(data.partition(echo)[2]):
-                raise ShellError(refused[1].decode("latin-1"))
-            if self.DRIVER_CRASH.search(data):
+            if self.DRIVER_CRASH.search(data, start):
                 raise ShellError("the CIC's serial driver crashed: load a snapshot or reboot")
-        return self._clean(data[:match.start()], echo), int(match[1])
+            if match := end.search(data, start) or self.EXITED.search(data, start):
+                return self._clean(data[:match.start()], echo), int(match[1])
+            if data.endswith(b"# ") and (refused := self.REFUSED.search(data.partition(echo)[2])):
+                raise ShellError(refused[1].decode("latin-1"))
 
     def _interrupt(self) -> None:
         """Stop the command and wait for the prompt: what is typed before it can be lost."""
@@ -107,7 +110,7 @@ class Shell:
                 data = (data + chunk)[-2:]
 
     @staticmethod
-    def _clean(data: bytes, echo: bytes) -> str:
+    def _clean(data: bytes | bytearray, echo: bytes) -> str:
         head, found, rest = data.partition(echo)
         body = rest.partition(b"\n")[2] if found else head
         return body.decode("latin-1").replace("\r", "")

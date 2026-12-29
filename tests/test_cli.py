@@ -12,7 +12,8 @@ from cicvm.client import ApiError, Client
 def vm(monkeypatch):
     calls = []
     monkeypatch.setattr(Client, "ensure_service", lambda self: None)
-    monkeypatch.setattr(Client, "log", lambda self, start=0: ("x" * (100 - start), 100))
+    monkeypatch.setattr(Client, "status", lambda self: {"log": 100})
+    monkeypatch.setattr(Client, "log", Mock(side_effect=AssertionError("play downloaded the log")))
     monkeypatch.setattr(Client, "press", lambda self, key, hold=0.1: calls.append(key))
     monkeypatch.setattr(Client, "wait", lambda self, pattern, start, timeout: calls.append((pattern, start))
                         or ((None, start) if pattern == "never" else ("line", start + 50)))
@@ -35,7 +36,21 @@ def test_a_script_stops_at_the_first_failure(vm, tmp_path):
     assert vm.calls == [("never", 100)]
 
 
-@pytest.mark.parametrize("line", ["key nothing", "sleep", "sleep long", "play other", "wait 'open"])
+def test_play_can_start_a_new_vm_and_wait_from_byte_zero(vm, tmp_path, monkeypatch):
+    monkeypatch.setattr(Client, "status", Mock(side_effect=ApiError(404, {})))
+    monkeypatch.setattr(Client, "list", lambda self: [])
+    monkeypatch.setattr(Client, "start", lambda self, cold: vm.calls.append("up"))
+    assert play(tmp_path, "up\nwait 'ready'\n") == 0
+    assert vm.calls == ["up", ("ready", 0)]
+
+
+def test_play_resets_the_offset_when_reboot_replaces_the_log(vm, tmp_path, monkeypatch):
+    monkeypatch.setattr(Client, "reboot", lambda self: vm.calls.append("reboot"))
+    assert play(tmp_path, "wait first\nreboot\nwait second\n") == 0
+    assert vm.calls == [("first", 100), "reboot", ("second", 0)]
+
+
+@pytest.mark.parametrize("line", ["key nothing", "sleep", "sleep long", "sleep 3 extra", "play other", "wait 'open"])
 def test_a_wrong_script_does_nothing(vm, tmp_path, capsys, line):
     assert play(tmp_path, f"key menu\n{line}\n") == cli.FAILED
     assert not vm.calls
@@ -52,6 +67,16 @@ def test_expect_compares_a_region(vm, tmp_path, monkeypatch):
     assert cli.main(command) == cli.NO_MATCH
     assert cli.main([*command, "--tolerance", "9"]) == 0
     assert cli.main([*command, "--region", "1,0,7,4"]) == 0
+
+
+@pytest.mark.parametrize("region", ["8,0,1,1", "0,4,1,1", "7,3,2,2"])
+def test_expect_rejects_pixels_outside_either_picture(vm, tmp_path, monkeypatch, capsys, region):
+    shown, wanted = tmp_path / "shown.png", tmp_path / "wanted.png"
+    Image.new("RGB", (8, 4)).save(shown)
+    Image.new("RGB", (10, 5)).save(wanted)
+    monkeypatch.setattr(Client, "screenshot", lambda self: shown.read_bytes())
+    assert cli.main(["expect", str(wanted), "--region", region, "-t", "0"]) == cli.FAILED
+    assert "outside the 8x4 picture" in capsys.readouterr().err
 
 
 def test_install_unplugs_the_stick_of_a_failed_script(vm, tmp_path, monkeypatch, capsys):
@@ -77,7 +102,8 @@ def test_an_eeprom_file_must_be_whole(vm, tmp_path, monkeypatch):
     assert vm.calls == [(0, 8192)]
 
 
-@pytest.mark.parametrize("line", ["sleep inf", "sleep nan", "sleep -1", "expect a.png --tolerance 256"])
+@pytest.mark.parametrize("line", ["sleep inf", "sleep nan", "sleep -1", "expect a.png --tolerance 256",
+                                  "expect a.png -t nan", "expect a.png -t inf", "expect a.png -t -1"])
 def test_play_refuses_impossible_values(line, tmp_path, capsys):
     script = tmp_path / "script"
     script.write_text(line)
@@ -90,6 +116,10 @@ def test_a_recording_that_cannot_start_leaves_the_files_alone(tmp_path, monkeypa
     no_picture = Mock()
     no_picture.video.return_value = failing(ApiError(503, {"error": "no picture"}))
     with pytest.raises(ApiError):
+        cli.video(no_picture, SimpleNamespace(file=str(video), timeout=1, json=False))
+    assert video.read_bytes() == b"before"
+    no_picture.video.return_value = iter(())
+    with pytest.raises(ValueError, match="first picture"):
         cli.video(no_picture, SimpleNamespace(file=str(video), timeout=1, json=False))
     assert video.read_bytes() == b"before"
     monkeypatch.setattr(cli, "listen", lambda host, port: failing(ConnectionRefusedError()))
