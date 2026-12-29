@@ -1,3 +1,4 @@
+import json
 import os
 import socket
 import threading
@@ -7,6 +8,43 @@ from unittest.mock import Mock, call
 import pytest
 
 from cicvm import cli, client
+
+
+def test_capture_uses_short_reads_and_distinct_folders_without_modifying_a_vm(tmp_path, monkeypatch):
+    seen = []
+
+    def request(self, method, path, body=None):
+        assert self.read_timeout == client.CAPTURE_TIMEOUT and self.port == 12345
+        assert method == "GET" and body is None and self.agent == "test"
+        seen.append(path)
+        if path.endswith("/screen.png"):
+            return b"png"
+        if "/log?" in path:
+            return json.dumps({"text": "test\n", "offset": 70001}).encode()
+        return b'{"state":"ready","log":70000,"paused":true,"usb":{"path":"private"}}'
+
+    monkeypatch.setattr(client.Client, "_request", request)
+    vm = client.Client("test", "test", 12345)
+    folder = vm.capture(tmp_path / "out", "step 5")
+    assert seen == ["/api/vms/test", "/api/vms/test/screen.png", "/api/vms/test/log?from=4464"]
+    assert (folder / "screen.png").read_bytes() == b"png"
+    assert (folder / "log.txt").read_bytes() == b"test\n"
+    info = json.loads((folder / "status.json").read_text())
+    assert info["vm"] == "test" and info["label"] == "step 5" and info["paused"]
+    assert info["errors"] == {} and "usb" not in info
+    assert folder != vm.capture(tmp_path / "out")
+    assert vm.read_timeout > client.CAPTURE_TIMEOUT
+
+
+def test_capture_preserves_partial_results_and_bounds_the_log(tmp_path, monkeypatch):
+    monkeypatch.setattr(client.Client, "status", Mock(side_effect=TimeoutError("no response")))
+    monkeypatch.setattr(client.Client, "screenshot", Mock(side_effect=client.ApiError(409, {"error": "no display"})))
+    monkeypatch.setattr(client.Client, "log", lambda self, offset: ("old" + "A" * client.CAPTURE_LOG, 99999))
+    folder = client.Client().capture(tmp_path)
+    assert not (folder / "screen.png").exists()
+    assert (folder / "log.txt").read_bytes() == b"A" * client.CAPTURE_LOG
+    info = json.loads((folder / "status.json").read_text())
+    assert info["errors"] == {"screen": "no display", "status": "no response"}
 
 
 def test_stalled_service_does_not_trigger_a_second_launch(monkeypatch):

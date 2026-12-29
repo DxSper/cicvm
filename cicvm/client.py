@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from .locks import try_lock
-from .paths import Paths
+from .paths import VM_NAME, Paths
 from .phone import ANDROID_AUTO
 
 HOST = "127.0.0.1"
@@ -24,6 +24,8 @@ START_TIMEOUT = 20
 HEALTH_TIMEOUT = 3
 RIVAL_TIMEOUT = 3      # another client may have started the service first
 STOP_TIMEOUT = 5
+CAPTURE_LOG = 64 * 1024
+CAPTURE_TIMEOUT = 3
 
 
 def _port_free(port: int) -> bool:
@@ -50,7 +52,7 @@ class ApiError(RuntimeError):
 class Client:
     """`agent` is the name shown next to every operation in the activity log."""
 
-    def __init__(self, vm: str = "default", agent: str = "", port: int | None = None):
+    def __init__(self, vm: str = "default", agent: str = "", port: int | None = None, *, read_timeout: float = 1000):
         try:
             self.port = int(os.environ.get("CICVM_PORT", DEFAULT_PORT)) if port is None else port
             if not 1 <= self.port <= 65535:
@@ -60,6 +62,7 @@ class Client:
         self.url = f"http://{HOST}:{self.port}"
         self.vm = vm
         self.agent = agent
+        self.read_timeout = read_timeout
 
     # ---- transport
 
@@ -114,7 +117,7 @@ class Client:
 
     @contextlib.contextmanager
     def _open(self, method: str, path: str, body: dict | None = None) -> Iterator[http.client.HTTPResponse]:
-        timeout = HEALTH_TIMEOUT if path == "/api/health" else 1000
+        timeout = HEALTH_TIMEOUT if path == "/api/health" else self.read_timeout
         connection = http.client.HTTPConnection(HOST, self.port, timeout=timeout if method == "GET" else None)
         try:
             connection.request(method, path, None if body is None else json.dumps(body),
@@ -213,6 +216,35 @@ class Client:
 
     def screenshot(self) -> bytes:
         return self._request("GET", f"/api/vms/{quote(self.vm)}/screen.png")
+
+    def capture(self, directory: str | Path, label: str = "") -> Path:
+        """Save the current screen, log tail and status in a new folder without changing the VM."""
+        import tempfile
+
+        root = Path(directory).resolve()
+        root.mkdir(exist_ok=True, parents=True)
+        prefix = self.vm if VM_NAME.fullmatch(self.vm) else "cicvm"
+        folder = Path(tempfile.mkdtemp(prefix=prefix + "-", dir=root))
+        reader = Client(self.vm, self.agent, self.port, read_timeout=CAPTURE_TIMEOUT)
+        errors: dict[str, str] = {}
+        info = {"vm": self.vm, "label": label, "time": time.time(), "errors": errors}
+        # A failed start may leave only some of these available.
+        try:
+            status = reader.status()
+            info.update({k: status[k] for k in ("state", "paused", "log", "uptime", "cores", "memory") if k in status})
+        except (ApiError, OSError, http.client.HTTPException, ValueError) as e:
+            errors["status"] = str(e)
+        try:
+            (folder / "screen.png").write_bytes(reader.screenshot())
+        except (ApiError, OSError, http.client.HTTPException, ValueError) as e:
+            errors["screen"] = str(e)
+        try:
+            text, _ = reader.log(max(0, info.get("log", 0) - CAPTURE_LOG))
+            (folder / "log.txt").write_text(text[-CAPTURE_LOG:], encoding="utf-8", newline="\n")
+        except (ApiError, OSError, http.client.HTTPException, ValueError) as e:
+            errors["log"] = str(e)
+        (folder / "status.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+        return folder
 
     def video(self, timeout: float = 60) -> Iterator[bytes]:
         """The H.264 stream the CIC sends to its video decoder, until it stops playing."""

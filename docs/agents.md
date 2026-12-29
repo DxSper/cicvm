@@ -140,6 +140,24 @@ shot left.png
 
 `ms` measures the step itself in milliseconds. `status` is its exit code. For `sleep` both `vm` and `agent` are null. The report omits command arguments and guest output. Use `--json` before `play` to capture the normal command results separately.
 
+### Inspect a failure
+
+`cicvm capture cicvm-artifacts` saves the current screen, log tail and status together without sending input or resuming a paused VM. Each capture gets a new directory. If a part is unavailable, the command keeps the other files, explains what is missing and exits with 125.
+
+To collect these files automatically on the first failed script step, run
+
+```sh
+cicvm play pair.txt --report run.jsonl --on-failure cicvm-artifacts
+```
+
+Only the VM running that step is read. An error saving the files leaves the script's original exit code intact. The files are local and optional. Check the screen and log for personal information before sharing them.
+
+| File | Contents |
+| --- | --- |
+| `screen.png` | The current display |
+| `log.txt` | The last 64 KiB of the guest log, converted to UTF-8 |
+| `status.json` | The VM name, time, available state and any capture errors |
+
 ## From Python
 
 ```python
@@ -151,6 +169,7 @@ vm.start()
 output, status = vm.run("pidin info")
 vm.press("menu")
 open("screen.png", "wb").write(vm.screenshot())
+folder = vm.capture("cicvm-artifacts", "after opening the menu")
 ```
 
 With pytest, the `cicvm` fixture gives each test a VM of its own, and stops it afterwards:
@@ -162,6 +181,8 @@ def test_installer(cicvm):
 ```
 
 `pytest --cicvm-snapshot clean` starts every test from that snapshot.
+
+`pytest --cicvm-artifacts cicvm-artifacts` takes the same [failure files](#inspect-a-failure) before cleanup on a test or setup failure. Passing tests leave no files. The fixture still tries to stop the VM after a failed start. A failed stop is reported as a teardown error unless the VM is already gone.
 
 Any other language can use the HTTP API. Its reference is on <http://127.0.0.1:7785/docs>.
 

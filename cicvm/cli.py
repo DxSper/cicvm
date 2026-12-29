@@ -369,6 +369,8 @@ def play(vm: Client, args) -> int:
     steps = parse_script(vm, args)
     commands = [s for _, _, s in steps if not isinstance(s, float)]
     if args.check:
+        if args.on_failure:
+            raise ValueError("--on-failure cannot be used with --check")
         names = list(dict.fromkeys(s.vm for s in commands))
         emit(args, {"steps": len(steps), "vms": names}, f"{len(steps)} steps checked")
         return 0
@@ -395,6 +397,7 @@ def run_script(vm: Client, args, steps, commands, report: TextIO | None) -> int:
             print(f"> {text.strip()}", flush=True)
         start, status = time.monotonic(), FAILED
         delay = isinstance(step, float)
+        target = None
         try:
             if delay:
                 time.sleep(step)
@@ -413,6 +416,12 @@ def run_script(vm: Client, args, steps, commands, report: TextIO | None) -> int:
                        "vm": None if delay else step.vm, "agent": None if delay else step.agent,
                        "ms": round(1000 * (time.monotonic() - start)), "status": status}
                 print(json.dumps(row), file=report, flush=True)
+            if status and target is not None and args.on_failure:
+                try:
+                    folder = target.capture(args.on_failure, f"line {number} {step.verb} (status {status})")
+                    print(f"cicvm: failure files in {folder}", file=sys.stderr)
+                except Exception as e:  # diagnostics must not hide a guest failure
+                    print(f"cicvm: could not save failure files: {e}", file=sys.stderr)
         if status:
             print(f"{args.file}:{number}: {step.vm} exited with status {status}", file=sys.stderr)
             return status
@@ -461,6 +470,14 @@ def expect(vm: Client, args) -> int:
 def shot(vm: Client, args) -> None:
     Path(args.file).write_bytes(vm.screenshot())
     emit(args, {"file": str(Path(args.file).resolve())}, args.file)
+
+
+def capture(vm: Client, args) -> int:
+    folder = vm.capture(args.directory)
+    errors = json.loads((folder / "status.json").read_text("utf-8"))["errors"]
+    lines = [str(folder), *(f"{source}: {reason}" for source, reason in errors.items())]
+    emit(args, {"directory": str(folder), "errors": errors}, "\n".join(lines))
+    return FAILED if errors else 0
 
 
 def video(vm: Client, args) -> None:
@@ -821,6 +838,8 @@ def parser() -> argparse.ArgumentParser:
 
     c = add(commands, "shot", shot, "save the display as PNG")
     c.add_argument("file", nargs="?", default="screen.png")
+    add(commands, "capture", capture, "save the screen, log tail and status together in a new subfolder") \
+        .add_argument("directory", metavar="DIR")
     c = add(commands, "expect", expect, "wait until the display looks like a picture saved by 'shot'")
     c.add_argument("file")
     c.add_argument("--region", type=rectangle, metavar="X,Y,W,H", help="compare only this part")
@@ -832,6 +851,7 @@ def parser() -> argparse.ArgumentParser:
     mode = c.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="check the script syntax without running it")
     mode.add_argument("--report", metavar="FILE", help="write each step's duration and exit status to a new JSONL file")
+    c.add_argument("--on-failure", metavar="DIR", help="save the failed VM's screen, log tail and status here")
     c = add(commands, "video", video, "record what the CIC sends to its video decoder, until it stops or Ctrl+C")
     c.add_argument("file", nargs="?", default="video.h264")
     c.add_argument("-t", "--timeout", type=timeout, default=60, metavar="S", help="how long to wait for a picture")

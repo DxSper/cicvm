@@ -158,6 +158,44 @@ def test_report_notes_api_errors_even_if_the_script_raises(vm, tmp_path, monkeyp
     assert not vm.calls
 
 
+def test_failure_files_are_taken_on_the_failing_vm_only(vm, tmp_path, monkeypatch, capsys):
+    p = tmp_path / "commands"
+    p.write_text("key menu\n-n blue wait never -t 1\nkey back")
+    captures = []
+
+    def save(self, directory, label):
+        captures.append((self.vm, directory, label))
+        return tmp_path / "example"
+
+    monkeypatch.setattr(Client, "capture", save)
+    assert cli.main(["play", str(p), "--on-failure", "out"]) == cli.NO_MATCH
+    assert captures == [("blue", "out", "line 2 wait (status 1)")]
+    assert "failure files in" in capsys.readouterr().err
+    assert vm.calls == ["menu", ("never", 100)]
+
+
+def test_capture_errors_do_not_mask_a_failure(vm, tmp_path, monkeypatch, capsys):
+    p = tmp_path / "commands"
+    p.write_text("sh 'exit 9'")
+    monkeypatch.setattr(Client, "run", lambda *args: ("", 9))
+    monkeypatch.setattr(Client, "capture", Mock(side_effect=OSError("disk full")))
+    assert cli.main(["play", str(p), "--on-failure", "out"]) == 9
+    err = capsys.readouterr().err
+    assert "disk full" in err and "exited with status 9" in err
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_capture_command_exposes_partial_results(vm, tmp_path, monkeypatch, capsys, available):
+    monkeypatch.setattr(Client, "log", lambda self, start: ("ok", 2))
+    reply = Mock(return_value=b"png") if available else Mock(side_effect=ApiError(409, {"error": "no display"}))
+    monkeypatch.setattr(Client, "screenshot", reply)
+    status = cli.main(["--json", "capture", str(tmp_path)])
+    assert status == (0 if available else cli.FAILED)
+    result = json.loads(capsys.readouterr().out)
+    assert result["directory"] == str(next(tmp_path.iterdir()))
+    assert result["errors"] == ({} if available else {"screen": "no display"})
+
+
 def test_report_never_overwrites_a_file_or_runs_a_bad_script(vm, tmp_path, monkeypatch):
     monkeypatch.setattr(Client, "ensure_service", Mock(side_effect=AssertionError("started the service")))
     p, report = tmp_path / "commands", tmp_path / "steps.jsonl"

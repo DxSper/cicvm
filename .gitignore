@@ -6,6 +6,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 /dist/
+/cicvm-artifacts/
 
 # Never commit anything that comes from a head unit.
 *.bin
