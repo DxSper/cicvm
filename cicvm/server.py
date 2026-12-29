@@ -21,6 +21,7 @@ from .engine import EngineError
 from .fat import FatError
 from .fleet import Fleet, UnknownVM
 from .guest import CommandTimeout, ShellError
+from .limits import MAX_AGENT, MAX_HOLD, MAX_TURN, MAX_VOLUME, MAX_WAIT, TRIP_LIMITS
 from .paths import PACKAGE, Paths, SetupError
 from .phone import ANDROID_AUTO
 from .vm import VM, VMError
@@ -29,9 +30,8 @@ LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 FRAME_INTERVAL = 1 / 15
 STATUS_INTERVAL = 1.0
 LOG_BACKLOG = 256 * 1024
-MAX_WAIT = 900
 
-Agent = Annotated[str, Header(alias="X-Agent", max_length=40)]
+Agent = Annotated[str, Header(alias="X-Agent", max_length=MAX_AGENT)]
 ERROR_STATUS = {UnknownVM: 404, VMError: 409, SetupError: 503, ShellError: 502, EngineError: 502,
                 FatError: 422, FileNotFoundError: 404, OSError: 500, TarError: 500}
 
@@ -49,18 +49,20 @@ PartOf = Annotated[str, Field(max_length=200, description="longer command, which
 
 
 class Input(BaseModel):
-    turn: int = Field(0, ge=-200, le=200)
-    volume: int = Field(0, ge=-64, le=64)
+    turn: int = Field(0, ge=-MAX_TURN, le=MAX_TURN)
+    volume: int = Field(0, ge=-MAX_VOLUME, le=MAX_VOLUME)
     key: Literal[tuple(KEYS)] | None = None
-    hold: float = Field(0.1, gt=0, le=10)
+    hold: float = Field(0.1, gt=0, le=MAX_HOLD)
     part_of: PartOf = ""
 
 
 class Trip(BaseModel):
-    speed: float | None = Field(None, ge=0, allow_inf_nan=False, le=400, description="km/h")
-    range: float | None = Field(None, ge=0, allow_inf_nan=False, le=4000, description="km")
-    consumption: float | None = Field(None, ge=0, allow_inf_nan=False, le=99, description="average, l/100 km")
-    average_speed: float | None = Field(None, ge=0, allow_inf_nan=False, le=400, description="km/h")
+    speed: float | None = Field(None, ge=0, allow_inf_nan=False, le=TRIP_LIMITS["speed"], description="km/h")
+    range: float | None = Field(None, ge=0, allow_inf_nan=False, le=TRIP_LIMITS["range"], description="km")
+    consumption: float | None = Field(None, ge=0, allow_inf_nan=False, le=TRIP_LIMITS["consumption"],
+                                      description="average, l/100 km")
+    average_speed: float | None = Field(None, ge=0, allow_inf_nan=False, le=TRIP_LIMITS["average_speed"],
+                                        description="km/h")
 
 
 class Message(BaseModel):

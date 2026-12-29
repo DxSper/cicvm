@@ -21,6 +21,7 @@ from .console import READY, SETTLED, Console
 from .display import Display
 from .engine import DISK_ADDRESS, FRAME, LOG, Engine
 from .guest import CommandTimeout, Gps, LostOutput, Shell, ShellError
+from .limits import FAULT_BYTES, FAULTS, READY_SNAPSHOT, RESERVED, valid_snapshot
 from .locks import SharedLock
 from .loopback import LOOPBACK, free_ports
 from .paths import Paths
@@ -42,16 +43,10 @@ STICK_TIMEOUT = 240
 MOUNTS, DISKS = "/mnt/umass*", "/dev/umass/*"
 COPY_TIMEOUT = 900
 COPY_ROOM = 16 << 20           # bytes; the end of an archive, and what `du` does not count
-READY_SNAPSHOT = "ready"
 FIRST_BOOT = threading.Lock()   # one VM creates the initial snapshot, the others resume it
 SNAPSHOT_FILES = SharedLock()   # a snapshot is two files, shared by every VM
-SNAPSHOT_NAME = re.compile(r"\w[\w.-]{0,63}")
-FAULT_BYTES = 511              # e2p_mem_ctl in cic_pci.c, excluding its final NUL
 FLASH_HEADER = 0x1000
 FLASH_ATTEMPTS = 10
-_FAULT = r"(?:pass|fail|fail_next|nak|drop|trunc N|pause N|fail_addr N N)".replace("N", r"(?:0x[\da-fA-F]+|\d+)")
-FAULTS = re.compile(rf"\s*(?:{_FAULT}(?:\s*(?:;|=>)\s*{_FAULT})*)?\s*")
-RESERVED = re.compile(r"(?:con|prn|aux|nul|(?:com|lpt)[1-9])(?:\..*)?", re.I)      # devices, for Windows
 IMAGE_SUFFIXES = {".img", ".ima", ".raw", ".bin"}
 
 
@@ -427,7 +422,7 @@ class VM:
         return found
 
     def _snapshot_file(self, name: str) -> Path:
-        if not SNAPSHOT_NAME.fullmatch(name) or RESERVED.fullmatch(name):
+        if not valid_snapshot(name):
             raise VMError(f"not a valid snapshot name: {name}")
         return self.paths.snapshots() / f"{name}.snap"
 

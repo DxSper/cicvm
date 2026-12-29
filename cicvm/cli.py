@@ -18,8 +18,20 @@ from http.client import HTTPException
 from pathlib import Path
 
 from . import __version__
-from .car import DEVICES, GET, KEYS, KNOB, ROTATION, SET, STATUS
+from .car import DEVICES, GET, KEYS, KNOB, MAX_DATA, ROTATION, SET, STATUS
 from .client import DEFAULT_PORT, ApiError, Client
+from .limits import (
+    FAULT_BYTES,
+    FAULTS,
+    MAX_AGENT,
+    MAX_HOLD,
+    MAX_TURN,
+    MAX_VOLUME,
+    MAX_WAIT,
+    READY_SNAPSHOT,
+    TRIP_LIMITS,
+    valid_snapshot,
+)
 from .paths import VM_NAME, Paths, SetupError
 from .phone import ANDROID_AUTO
 from .storage import EEPROM_SIZE
@@ -27,7 +39,6 @@ from .trace import PORT, Status, listen, statuses
 
 FAILED, NO_MATCH = 125, 1      # like docker: apart from what the guest's commands return
 FOLLOW_INTERVAL = 0.2
-MAX_TURN = 200
 OPERATIONS = {SET: "set", GET: "get", STATUS: "status"}
 TRIP = {"speed": "km/h", "range": "km", "consumption": "l/100 km", "average_speed": "km/h"}
 
@@ -54,6 +65,26 @@ def duration(text: str) -> float:
     if not 0 <= value <= threading.TIMEOUT_MAX:
         raise ValueError("not a duration")
     return value
+
+
+def bounded(low: int, high: int, *, whole: bool = False, positive: bool = False):
+    """Parse a numeric argument with the same limits as the HTTP API."""
+    def parse(text: str) -> int | float:
+        try:
+            value = int(text) if whole else float(text)
+            if low <= value <= high and (not positive or value > 0):
+                return value
+        except ValueError:
+            pass
+        kind = "an integer" if whole else "a number"
+        limits = f"above 0 and at most {high}" if positive else f"from {low} to {high}"
+        raise argparse.ArgumentTypeError(f"expected {kind} {limits}")
+
+    return parse
+
+
+timeout = bounded(0, MAX_WAIT, positive=True)
+port_number = bounded(1, 65535, whole=True)
 
 
 def size_mb(files: list[Path]) -> int:
@@ -272,6 +303,33 @@ def wait(vm: Client, args) -> int:
     return NO_MATCH if line is None else 0
 
 
+def validate(step) -> None:
+    """Catch bad arguments before any script step gets a chance to change the VM."""
+    if not VM_NAME.fullmatch(step.vm):
+        raise ValueError(f"invalid VM name {step.vm!r}")
+    if len(step.agent) > MAX_AGENT or not step.agent.isprintable() or any(ord(c) > 255 for c in step.agent):
+        raise ValueError(f"agent names must contain at most {MAX_AGENT} printable Latin-1 characters")
+    if step.action is wait:
+        re.compile(step.pattern)
+    if step.action is log and step.grep:
+        re.compile(step.grep)
+    if step.action is most and sum(map(len, step.data)) > MAX_DATA:
+        raise ValueError(f"a message holds at most {MAX_DATA} bytes")
+    if step.action in (eeprom_read, eeprom_write):
+        length = step.length if step.action is eeprom_read else len(bytes.fromhex(step.data))
+        if not (0 <= step.address and 0 < length and step.address + length <= EEPROM_SIZE):
+            raise ValueError(f"outside the {EEPROM_SIZE}-byte EEPROM")
+    if step.action is eeprom_arm:
+        faults = "; ".join(step.faults)
+        if not FAULTS.fullmatch(faults) or len(" ".join(faults.split()).encode()) > FAULT_BYTES:
+            raise ValueError("invalid EEPROM fault list")
+    if getattr(step, "snapshot", None) is not None:
+        if not valid_snapshot(step.snapshot):
+            raise ValueError(f"not a valid snapshot name: {step.snapshot}")
+        if step.action is snap_save and step.snapshot.lower() == READY_SNAPSHOT:
+            raise ValueError(f"{step.snapshot} is the state every VM starts from: choose another name")
+
+
 def parse_script(vm: Client, args) -> list[tuple[int, str, float | argparse.Namespace]]:
     """Parse every command before contacting the service or acting on a VM."""
     steps = []
@@ -289,12 +347,9 @@ def parse_script(vm: Client, args) -> list[tuple[int, str, float | argparse.Name
                 step = commands.parse_args(words)
                 if step.action in (serve, setup, play):
                     raise ValueError(f"{words[0]} cannot be part of a script")
-                if not VM_NAME.fullmatch(step.vm):
-                    raise ValueError(f"invalid VM name {step.vm!r}")
-                if step.action is wait:
-                    re.compile(step.pattern)
-                if step.action is log and step.grep:
-                    re.compile(step.grep)
+                if args.file == "-" and step.action is sh and not step.command:
+                    raise ValueError("sh needs a command when the script is read from standard input")
+                validate(step)
                 steps.append((number, text, step))
         except (ValueError, IndexError, SystemExit, re.error) as e:
             reason = "" if isinstance(e, SystemExit) else f" ({e})"     # argparse has printed it
@@ -718,10 +773,10 @@ def parser() -> argparse.ArgumentParser:
     add(commands, "ls", ls, "list the VMs")
 
     c = add(commands, "sh", sh, "run a command in the guest's root shell")
-    c.add_argument("-t", "--timeout", type=float, default=60, metavar="S")
+    c.add_argument("-t", "--timeout", type=timeout, default=60, metavar="S")
     c.add_argument("command", nargs=argparse.REMAINDER, help="read from standard input when absent")
     c = add(commands, "console", console, "open the guest's root shell")
-    c.add_argument("-t", "--timeout", type=float, default=60, metavar="S", help="limit for each command")
+    c.add_argument("-t", "--timeout", type=timeout, default=60, metavar="S", help="limit for each command")
     c = add(commands, "push", push, "copy a file or a folder into the CIC")
     c.add_argument("source")
     c.add_argument("target", help="path in the CIC")
@@ -731,7 +786,7 @@ def parser() -> argparse.ArgumentParser:
     c = add(commands, "install", install, "plug a folder as a stick, run its installer, unplug it, list what changed")
     c.add_argument("folder")
     c.add_argument("script", nargs="?", default="install.sh", help="in this folder [install.sh]")
-    c.add_argument("-t", "--timeout", type=float, default=600, metavar="S")
+    c.add_argument("-t", "--timeout", type=timeout, default=600, metavar="S")
     add(commands, "changes", changes, "list what changed in the flash, disk and EEPROM since the last snapshot")
     c = add(commands, "log", log, "print the system log")
     c.add_argument("-f", "--follow", action="store_true")
@@ -741,7 +796,7 @@ def parser() -> argparse.ArgumentParser:
     c = add(commands, "wait", wait, "wait for a log line")
     c.add_argument("pattern", metavar="REGEX")
     c.add_argument("--from", dest="start", type=int, metavar="OFFSET", help="also search from here [now]")
-    c.add_argument("-t", "--timeout", type=float, default=60, metavar="S")
+    c.add_argument("-t", "--timeout", type=timeout, default=60, metavar="S")
 
     c = add(commands, "shot", shot, "save the display as PNG")
     c.add_argument("file", nargs="?", default="screen.png")
@@ -756,27 +811,27 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--check", action="store_true", help="check the script syntax without running it")
     c = add(commands, "video", video, "record what the CIC sends to its video decoder, until it stops or Ctrl+C")
     c.add_argument("file", nargs="?", default="video.h264")
-    c.add_argument("-t", "--timeout", type=float, default=60, metavar="S", help="how long to wait for a picture")
+    c.add_argument("-t", "--timeout", type=timeout, default=60, metavar="S", help="how long to wait for a picture")
     c = add(commands, "key", key, "press iDrive keys")
     c.add_argument("keys", nargs="+", choices=KEYS, metavar="KEY", help=", ".join(KEYS))
-    c.add_argument("--hold", type=float, default=0.1, metavar="S")
+    c.add_argument("--hold", type=bounded(0, MAX_HOLD, positive=True), default=0.1, metavar="S")
     c = add(commands, "turn", turn, "turn the iDrive knob")
-    c.add_argument("steps", type=int, help="positive is clockwise")
+    c.add_argument("steps", type=bounded(-MAX_TURN, MAX_TURN, whole=True), help="positive is clockwise")
     c = add(commands, "volume", volume, "turn the volume knob")
-    c.add_argument("steps", type=int, help="positive is louder")
+    c.add_argument("steps", type=bounded(-MAX_VOLUME, MAX_VOLUME, whole=True), help="positive is louder")
     c = add(commands, "car", car, "change what the car tells about its trip, print all of it")
     for name, unit in TRIP.items():
-        c.add_argument("--" + name.replace("_", "-"), type=float, metavar="N", help=unit)
+        c.add_argument("--" + name.replace("_", "-"), type=bounded(0, TRIP_LIMITS[name]), metavar="N", help=unit)
     c = add(commands, "replay", replay, "send what a real car told its CIC, from a recording")
     c.add_argument("file")
     c = add(commands, "record", record, "record a real car for replay. Only reads from it")
     c.add_argument("host", help="address of its CIC")
     c.add_argument("file")
-    c.add_argument("--port", type=int, default=PORT)
+    c.add_argument("--port", type=port_number, default=PORT)
     c.add_argument("--all", action="store_true", help="also the devices that replay leaves out, such as the telephone")
     c = add(commands, "mirror", mirror, "follow a real car live. Only reads from it")
     c.add_argument("host", help="address of its CIC")
-    c.add_argument("--port", type=int, default=PORT)
+    c.add_argument("--port", type=port_number, default=PORT)
     c = add(commands, "most", most, "send a MOST status message as a device of the car")
     c.add_argument("source", type=most_source, metavar="BLOCK:INSTANCE", help="sender, in hexadecimal, such as 15:0C")
     c.add_argument("function", type=most_function, help="in hexadecimal, such as C04")
@@ -845,7 +900,7 @@ def parser() -> argparse.ArgumentParser:
     add(commands, "test", test, "check everything an installer needs, on a VM of its own") \
         .add_argument("--quick", action="store_true", help="without the reboot, which takes minutes")
     add(commands, "serve", serve, "run the service in the foreground") \
-        .add_argument("--port", type=int, default=os.environ.get("CICVM_PORT", DEFAULT_PORT))
+        .add_argument("--port", type=port_number, default=os.environ.get("CICVM_PORT", DEFAULT_PORT))
     add(commands, "quit", quit_service, "stop every VM and the service")
     return root
 
@@ -858,10 +913,12 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
     args = parser().parse_args(argv)
-    vm = Client(args.vm, args.agent)
     try:
         if args.action in (serve, setup):
             return args.action(args)
+        validate(args)
+        port = DEFAULT_PORT if args.action is play and args.check else None
+        vm = Client(args.vm, args.agent, port)
         if needs_service(args.action):
             vm.ensure_service()
         return args.action(vm, args) or 0

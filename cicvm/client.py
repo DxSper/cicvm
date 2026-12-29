@@ -51,7 +51,12 @@ class Client:
     """`agent` is the name shown next to every operation in the activity log."""
 
     def __init__(self, vm: str = "default", agent: str = "", port: int | None = None):
-        self.port = port or int(os.environ.get("CICVM_PORT", DEFAULT_PORT))
+        try:
+            self.port = int(os.environ.get("CICVM_PORT", DEFAULT_PORT)) if port is None else port
+            if not 1 <= self.port <= 65535:
+                raise ValueError
+        except ValueError:
+            raise ValueError("CICVM_PORT must be an integer from 1 to 65535") from None
         self.url = f"http://{HOST}:{self.port}"
         self.vm = vm
         self.agent = agent

@@ -13,7 +13,7 @@ Everything goes through one local service on `127.0.0.1:7785`. The CLI, the inte
 - `cicvm wait` returns 1 when nothing matched in time.
 - `--json`, before the command, prints JSON.
 - `cicvm --json setup DIR` returns a single report with `ready` and `problems`, even when it first downloads the engine.
-- `CICVM_VM` selects the VM and `CICVM_AGENT` names you in the activity log.
+- `CICVM_VM` selects the VM and `CICVM_AGENT` names you in the activity log. An agent name fits in the `X-Agent` HTTP header with up to 40 printable Latin-1 characters.
 - Commands launched together on the same home and port share one service startup. `cicvm quit` stops every VM and waits for the service to release its port.
 - One operation runs at a time on each VM; others wait up to 30 seconds. Give each agent its own VM.
 - `cicvm pause` freezes a VM and its clock, and it then uses no processor. Any operation on it, `resume` included, lets it run again. Reading the log or the display does not.

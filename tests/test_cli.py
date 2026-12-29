@@ -68,10 +68,44 @@ def test_check_reads_stdin_and_never_starts_the_service(vm, monkeypatch, capsys)
     assert not vm.calls
 
 
-@pytest.mark.parametrize("line", ["-n Bad_Name key back", "wait '[broken'", "log -g '('"])
+@pytest.mark.parametrize("line", [
+    "-n Bad_Name key back", "wait '[broken'", "log -g '('", "key back --hold nan", "key menu --hold 0",
+    "turn 201", "volume -65", "wait done -t 901", "sh -t 0 echo", "video -t inf", "car --speed -1",
+    "car --range 4001", "car --average-speed nan", "car --consumption 100", "most 15:0c c04 " + "aa" * 239,
+    "--agent " + "x" * 41 + " key menu", "--agent \u03bb key back", "snap save READY", "snap load con",
+    "snap rm ../broken",
+    "eeprom read 8191 2", "eeprom write 0x2000 ff", "eeprom write 0 zz", "eeprom arm typo",
+    "record here file --port 0", "mirror somewhere --port 65536",
+])
 def test_bad_script_does_not_even_start_a_service(vm, tmp_path, monkeypatch, line):
     monkeypatch.setattr(Client, "ensure_service", Mock(side_effect=AssertionError("started the service")))
     assert play(tmp_path, f"key menu\n{line}") == cli.FAILED
+    assert not vm.calls
+
+
+def test_script_allows_boundary_values_inclusive(vm, tmp_path, capsys):
+    p = tmp_path / "bounds"
+    p.write_text("turn -200\nvolume 64\ncar --speed 0 --average-speed 400 --range 4000 --consumption 99\n"
+                 "sh -t 900 echo\nwait ready -t 0.01\nkey menu --hold 10\nmost 15:0c c04 " + "ab" * 238)
+    assert cli.main(["play", "--check", str(p)]) == 0
+    assert "7 steps checked" in capsys.readouterr().out
+    assert not vm.calls
+
+
+@pytest.mark.parametrize("value", ["not-a-port", "0", "-1", "65536"])
+def test_invalid_service_port_has_a_clear_error_but_offline_checks_still_work(vm, monkeypatch, capsys, value):
+    monkeypatch.setenv("CICVM_PORT", value)
+    assert cli.main(["key", "menu"]) == cli.FAILED
+    assert "CICVM_PORT" in capsys.readouterr().err
+    monkeypatch.setattr(cli.sys, "stdin", StringIO("key back"))
+    assert cli.main(["play", "--check", "-"]) == 0
+    assert not vm.calls
+
+
+def test_script_and_shell_cannot_both_read_standard_input(vm, monkeypatch, capsys):
+    monkeypatch.setattr(cli.sys, "stdin", StringIO("key back\nsh"))
+    assert cli.main(["play", "-"]) == cli.FAILED
+    assert "sh needs a command" in capsys.readouterr().err
     assert not vm.calls
 
 
