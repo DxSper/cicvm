@@ -166,8 +166,8 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
     @app.get("/api/health", tags=["service"])
     def health() -> dict:
         p = fleet.paths
-        return {"version": __version__, "problems": p.problems(), "engine": str(p.engine),
-                "firmware": str(p.firmware), "home": str(p.home), "keys": list(KEYS)}
+        return {"version": __version__, "problems": p.problems(), "engine": str(p.engine.absolute()),
+                "firmware": str(p.firmware.absolute()), "home": str(p.home.absolute()), "keys": list(KEYS)}
 
     @app.get("/api/activity", tags=["service"])
     def activity(vm: str | None = None) -> list[dict]:

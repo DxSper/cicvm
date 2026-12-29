@@ -78,8 +78,15 @@ class Client:
             raise TimeoutError(f"the service on port {self.port} did not answer in {HEALTH_TIMEOUT} s") from e
         except ValueError:
             health = None
-        if not isinstance(health, dict) or not {"version", "home", "engine", "firmware", "problems"} <= health.keys():
+        fields = ("version", "home", "engine", "firmware")
+        if (not isinstance(health, dict) or not isinstance(health.get("problems"), list)
+                or not all(isinstance(health.get(k), str) and health[k] for k in fields)):
             raise ConnectionError(f"the service on port {self.port} did not return a cicvm health report")
+        if wanted := os.environ.get("CICVM_HOME"):
+            actual = Path(health["home"])
+            if Path(wanted) != actual and Path(wanted).resolve() != actual.resolve():
+                raise ConnectionError(f"CICVM_HOME is {wanted} but the service on port {self.port} uses {actual}. "
+                                      "Choose a separate CICVM_PORT for each home")
         return True
 
     def ensure_service(self) -> None:

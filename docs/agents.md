@@ -2,6 +2,8 @@
 
 Everything goes through one local service on `127.0.0.1:7785`. The CLI, the interface and your scripts share the same VMs, so you can watch in the interface what an agent does from its terminal.
 
+Use different VM names for independent runs sharing the same snapshots. For completely separate installations, give each `CICVM_HOME` its own `CICVM_PORT`. When you set `CICVM_HOME`, the CLI and `Client.ensure_service()` check it against the service on the chosen port before continuing. This also protects `cicvm quit` from stopping another installation by mistake.
+
 ## Rules of the CLI
 
 - A command returns when its effect is done. `up` waits for the display and the shell, `usb plug` for the mount.

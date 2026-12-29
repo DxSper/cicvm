@@ -14,6 +14,13 @@ def test_other_sites_are_refused(http):
     assert http.get("/api/vms", headers={"Host": "example.com"}).status_code == 403
 
 
+def test_health_resolves_a_relative_service_home(http, app, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CICVM_HOME", "relative")
+    monkeypatch.setattr(app.state.fleet, "paths", app.state.fleet.paths.locate())
+    assert http.get("/api/health").json()["home"] == str(tmp_path / "relative")
+
+
 def test_missing_setup_is_explained(http):
     assert len(http.get("/api/health").json()["problems"]) == 3
     reply = http.post("/api/vms/default/start", headers={"X-Agent": "bob"})

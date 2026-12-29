@@ -109,6 +109,26 @@ def test_unrelated_response_cannot_trigger_a_launch_or_a_quit(monkeypatch, reply
     spawn.assert_not_called()
 
 
+def test_different_home_cannot_receive_commands_or_be_stopped(tmp_path, monkeypatch, capsys):
+    a, b = tmp_path / "home-a", tmp_path / "home-b"
+    a.mkdir()
+    b.mkdir()
+    report = {"version": "1", "engine": "e", "firmware": "f", "home": str(a), "problems": []}
+    monkeypatch.setattr(client, "_port_free", lambda port: False)
+    monkeypatch.setattr(client.Client, "health", Mock(return_value=report))
+    monkeypatch.setattr(client.Client, "call", Mock(side_effect=AssertionError("contacted another home")))
+    monkeypatch.setenv("CICVM_HOME", str(b))
+    for words in (["quit"], ["key", "back"], ["up"]):
+        assert cli.main(words) == cli.FAILED
+        err = capsys.readouterr().err
+        assert "CICVM_HOME" in err and "CICVM_PORT" in err
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CICVM_HOME", "home-b/../home-a")
+    assert client.Client().running()
+    monkeypatch.delenv("CICVM_HOME")
+    assert client.Client().running()
+
+
 def test_concurrent_clients_start_one_service(tmp_path, monkeypatch):
     monkeypatch.setenv("CICVM_HOME", str(tmp_path))
     count = 5
