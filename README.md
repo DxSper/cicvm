@@ -27,7 +27,7 @@ The CIC is the computer behind the iDrive screen of BMWs built around 2008 to 20
 You need Windows 10 or later, a 64-bit processor with AVX2, Python 3.11 and two images, `ifs.bin` and `flash.img`. Build the images with [IDEmu](https://github.com/herrbimmer/IDEmu) from software you are entitled to use: it writes them to its `cic` folder. None is distributed here.
 
 ```sh
-pip install https://github.com/DxSper/cicvm/releases/download/v1.14.3/cicvm-1.14.3-py3-none-any.whl
+pip install https://github.com/DxSper/cicvm/releases/download/v1.15.0/cicvm-1.15.0-py3-none-any.whl
 cicvm setup path/to/IDEmu/cic
 ```
 

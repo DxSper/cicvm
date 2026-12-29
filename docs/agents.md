@@ -10,7 +10,7 @@ Use different VM names for independent runs sharing the same snapshots. For comp
 - `cicvm sh` returns the exit status of the guest command. cicvm's own failures return 125.
 - `cicvm sh` gives up after 60 seconds: `cicvm sh -t 600 ...` leaves time to a slow installer.
 - The guest shell keeps its directory and variables between commands. `exit` starts a new one.
-- `cicvm test` tries everything an installer needs on a VM of its own, in about three minutes, and returns 0 if all of it works. `--quick` leaves out the reboot.
+- `cicvm test` tries everything an installer needs on a disposable VM and returns 0 on success. It also starts a fresh VM from the test snapshot and checks a file in guest memory and the display. `--quick` leaves out the reboot.
 - Quote the whole guest command. Git Bash rewrites an argument that starts with `/`: start it with `//`.
 - `cicvm wait` returns 1 when nothing matched in time.
 - `--json` before the command prints one JSON value per result. On a service error, the object includes `error`, `http_status`, `status` (125) and any partial guest output in `output`. Diagnostics still go to standard error.

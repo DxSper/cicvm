@@ -26,6 +26,7 @@ def test_blank_display():
 def test_acceptance_rejects_an_unverified_or_incomplete_new_snapshot(result):
     trial = Acceptance(Client(), Mock())
     trial.no_files = Mock()
+    trial.sh = Mock()
     trial.vm = Mock()
     trial.vm.verify_snapshot.return_value = result
     with pytest.raises(Failed):
@@ -34,12 +35,24 @@ def test_acceptance_rejects_an_unverified_or_incomplete_new_snapshot(result):
     trial.vm.verify_snapshot.assert_called_once_with(trial.snapshot)
 
 
+def test_direct_start_checks_the_snapshot_contents_too():
+    trial = Acceptance(Client(), Mock())
+    trial.vm = Mock()
+    trial.vm.start.return_value = {"snapshot": trial.snapshot}
+    trial.vm.run.return_value = ("other state", 0)
+    with pytest.raises(Failed, match="file in guest memory"):
+        trial.direct()
+    trial.vm.stop.assert_called_once_with()
+    trial.vm.start.assert_called_once_with(snapshot=trial.snapshot)
+    trial.vm.run.assert_called_once_with(f"cat {trial.marker}")
+
+
 def test_cleanup_failure_still_stops_the_vm_and_fails_the_trial():
     report = Mock()
     trial = Acceptance(Client(), report)
     trial.vm = Mock()
     trial.vm.delete_snapshot.side_effect = IncompleteRead(b"")
-    for step in ("boot", "save", "usb", "copies", "changes", "network", "controls", "reboot", "restore"):
+    for step in ("boot", "save", "usb", "copies", "changes", "network", "controls", "reboot", "restore", "direct"):
         setattr(trial, step, lambda: None)
     assert not trial.run()
     trial.vm.stop.assert_called_once()

@@ -52,13 +52,14 @@ class Acceptance:
         self.token = secrets.token_hex(4)
         self.vm = Client(f"test-{self.token}", vm.agent, vm.port)
         self.snapshot = f"test-{self.token}"
+        self.marker = f"/dev/shmem/cicvm-{self.token}"
         self.files = [f"{folder}/cicvm-{self.token}" for folder in (FLASH, DISK)]
         self.report = report
         self.eeprom = b""
 
     def run(self, reboot: bool = True) -> bool:
         steps = [self.boot, self.save, self.usb, self.copies, self.changes, self.network, self.controls,
-                 self.reboot, self.restore]
+                 self.reboot, self.restore, self.direct]
         if not reboot:
             steps.remove(self.reboot)
         passed = False
@@ -102,6 +103,7 @@ class Acceptance:
     def save(self) -> None:
         """a snapshot is saved and its checksum verified"""
         self.no_files()
+        self.sh(f"echo {self.token} > {self.marker}")
         self.eeprom = self.vm.eeprom_read(EEPROM_BYTE, 1)
         self.vm.save(self.snapshot)
         check = self.vm.verify_snapshot(self.snapshot)
@@ -178,3 +180,11 @@ class Acceptance:
         self.vm.restore(self.snapshot)
         self.no_files()
         expect("EEPROM byte", self.vm.eeprom_read(EEPROM_BYTE, 1), self.eeprom)
+
+    def direct(self) -> None:
+        """a new VM starts directly from the saved state"""
+        self.vm.stop()
+        status = self.vm.start(snapshot=self.snapshot)
+        expect("selected snapshot", status.get("snapshot"), self.snapshot)
+        expect("file in guest memory", self.sh(f"cat {self.marker}"), self.token)
+        expect("blank display", is_blank(self.vm.screenshot()), False)
