@@ -189,3 +189,12 @@ def test_the_start_of_the_network_is_restored(tmp_path):
     for before, after in ((image.SKIPS_MOST, image.STARTS_MOST), (b"other", b"other")):
         source.write_bytes(b"\x00" + before + b"\x01")
         assert image.prepare(source, rundir).read_bytes() == b"\x00" + after + b"\x01"
+
+
+def test_a_cut_frame_is_ignored(cic):
+    car, received, send = cic
+    configure = "02010f01e501c30000000900ff01"
+    assert list(messages(bytes.fromhex(configure))) == []
+    send(4, "")
+    car.message(*VEHICLE, SPEED, b"")
+    assert message(received) == (VEHICLE, SPEED, b"")

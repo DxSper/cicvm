@@ -5,17 +5,17 @@ const DETENT = 15;              // degrees of the dial for one step of the knob
 const STATES = { off: "Off", starting: "Starting", ready: "Running", failed: "Failed" };
 
 let status = { name, state: "off" };
-let busy = false;
+let busy = 0;
 
 // ---- service
 
-async function api(method, path = "", body) {
-  const response = await fetch(`/api/vms/${name}${path}`, {
+async function api(method, path = "", body, vm = name) {
+  const response = await fetch(`/api/vms/${encodeURIComponent(vm)}${path}`, {
     method,
     headers: { "Content-Type": "application/json", "X-Agent": "ui" },
     body: body && JSON.stringify(body),
   });
-  const reply = await response.json();
+  const reply = await response.json().catch(() => ({ error: `The service failed (HTTP ${response.status})` }));
   if (!response.ok) throw Object.assign(new Error(reply.error ?? "Invalid request"), { reply });
   return reply;
 }
@@ -30,14 +30,14 @@ function complain(error) {
 
 /** Runs a button's request with the controls disabled. */
 async function act(method, path, body) {
-  busy = true;
+  busy++;
   render();
   try {
     return await api(method, path, body);
   } catch (error) {
     complain(error);
   } finally {
-    busy = false;
+    busy--;
     render();
     loadSnapshots();
   }
@@ -65,9 +65,15 @@ function connect() {
 // ---- display
 
 const canvas = $("#screen canvas").getContext("2d");
+let received = 0;
+let shown = 0;
 async function draw(blob) {
+  const frame = ++received;
   const image = await createImageBitmap(blob);
-  canvas.drawImage(image, 0, 0);
+  if (frame > shown) {          // a later one can be decoded first
+    shown = frame;
+    canvas.drawImage(image, 0, 0);
+  }
   image.close();
 }
 
@@ -102,8 +108,10 @@ function render() {
   const [processor, memory, uptime] = document.querySelectorAll("#usage dd");
   processor.textContent = ready ? `${status.cores.toFixed(2)} cores` : "–";
   memory.textContent = ready ? `${status.memory} MB` : "–";
-  uptime.textContent = ready ? new Date(status.uptime * 1000).toISOString().slice(11, 19) : "–";
+  uptime.textContent = ready ? duration(status.uptime) : "–";
 }
+
+const duration = seconds => [seconds / 3600, seconds / 60 % 60, seconds % 60].map(n => String(Math.floor(n)).padStart(2, "0")).join(":");
 
 /** Shows the form of an accessory, or what is plugged in. */
 function showPlugged(form, plugged, text) {
@@ -346,9 +354,11 @@ $("#shot").onclick = () => {
 };
 $("#new-vm").onsubmit = event => {
   event.preventDefault();
-  const created = event.target.name.value;
-  fetch(`/api/vms/${created}/start`, { method: "POST", headers: { "X-Agent": "ui" }, keepalive: true });
-  location.search = `vm=${created}`;
+  const created = event.target.elements.name.value;
+  // The start goes on without this page, which only stays to show an early refusal.
+  const early = new Promise(resolve => setTimeout(resolve, 700));
+  Promise.race([api("POST", "/start", {}, created), early])
+    .then(() => location.search = new URLSearchParams({ vm: created }), complain);
 };
 $("#plug").onsubmit = event => {
   event.preventDefault();
@@ -378,12 +388,14 @@ $("#hang-up").onclick = () => act("DELETE", "/phone");
 $("#warp").onchange = event => act("PUT", "/warp", { on: event.target.checked });
 $("#save").onsubmit = async event => {
   event.preventDefault();
-  await act("POST", "/snapshots", { name: event.target.name.value });
-  event.target.reset();
+  if (await act("POST", "/snapshots", { name: event.target.name.value })) event.target.reset();
 };
 
+let listing = 0;
 async function loadSnapshots() {
-  const found = await api("GET", "/snapshots").catch(() => ({}));
+  const request = ++listing;
+  const found = await api("GET", "/snapshots").catch(() => null);
+  if (!found || request !== listing) return;
   $("#snapshots").replaceChildren(...Object.keys(found).map(snapshot => {
     const item = document.createElement("li");
     item.append(
@@ -427,7 +439,7 @@ function rotate(degrees) {
 }
 
 $("#grip").onpointerdown = event => {
-  if (status.state !== "ready") return;
+  if (status.state !== "ready" || event.target.onpointermove) return;
   const { left, top, width, height } = $("#dial").getBoundingClientRect();
   const angle = e => Math.atan2(e.clientY - top - height / 2, e.clientX - left - width / 2) * 180 / Math.PI;
   let last = angle(event);

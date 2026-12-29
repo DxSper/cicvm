@@ -261,9 +261,9 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
         """Block until a log line matches a regular expression. Without `from`, only new lines count."""
         vm = fleet.get(name)
         with do(name, agent, f"wait {shlex.quote(pattern)}") as event:
+            begin = vm.console.size() if start is None else start
             if vm.paused:
                 vm.resume()
-            begin = vm.console.size() if start is None else start
             line, offset = vm.console.wait(pattern, begin, timeout, lambda: vm.alive)
             if line is None:
                 event["state"], event["detail"] = "failed", "no match"
@@ -295,10 +295,10 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
             with do(name, agent, f"turn {body.turn:+}", body.part_of):
                 vm.turn(body.turn)
         if body.volume:
-            with do(name, agent, f"volume {body.volume:+}"):
+            with do(name, agent, f"volume {body.volume:+}", body.part_of):
                 vm.volume(body.volume)
         if body.key:
-            with do(name, agent, f"key {body.key}"):
+            with do(name, agent, f"key {body.key}", body.part_of):
                 vm.press(body.key, body.hold)
         return {}
 
@@ -316,6 +316,12 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
                 body.part_of):
             fleet.get(name).most(body.block, body.instance, body.function, bytes.fromhex(body.data))
         return {}
+
+    @app.get("/api/vms/{name}/most", tags=["guest"])
+    def traffic(name: str, start: Annotated[int | None, Query(alias="from")] = None) -> dict:
+        """What the CIC and the car have told each other. Without `from`, only the number of the next message."""
+        messages, offset = fleet.get(name).traffic(start)
+        return {"messages": [m._asdict() for m in messages], "offset": offset}
 
     # ---- USB
 
@@ -481,16 +487,16 @@ async def _watch(socket: WebSocket, vm: VM) -> None:
 
 async def _stream(socket: WebSocket, fleet: Fleet, name: str) -> None:
     clock = asyncio.get_running_loop().time
-    launch, frame, offset = 0, -1, 0
+    launch, frame, offset = None, -1, 0
     next_status, last_events = 0.0, None
     while True:
         try:
             vm = fleet.get(name)
         except UnknownVM:
-            vm, launch = None, 0
+            vm, launch = None, None
         if vm and vm.alive:
-            if vm.launches != launch:
-                launch, frame = vm.launches, -1
+            if (vm, vm.launches) != launch:
+                launch, frame = (vm, vm.launches), -1
                 offset = max(0, vm.console.size() - LOG_BACKLOG)
                 await socket.send_json({"type": "log", "reset": True, "text": ""})
             sequence = await asyncio.to_thread(vm.display.refresh)

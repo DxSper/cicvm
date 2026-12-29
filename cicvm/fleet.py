@@ -42,24 +42,31 @@ class Fleet:
             return self._vms[name]
 
     def remove(self, name: str) -> None:
-        self.get(name).stop()
+        vm = self.get(name)
+        vm.stop()
         with self._lock:
-            self._vms.pop(name, None)
+            if self._vms.get(name) is vm:       # and not a new one
+                del self._vms[name]
 
     def stop_all(self) -> None:
+        errors = []
         for vm in self.list():
-            vm.stop()
+            try:
+                vm.stop()
+            except Exception as e:
+                errors.append(e)
+        if errors:
+            raise ExceptionGroup("some VMs did not stop", errors)
 
     @contextlib.contextmanager
     def record(self, vm: str, agent: str, command: str, part: bool = False):
         """Log an operation as the CLI command that does the same thing. The parts of one command make one entry."""
-        last = next((e for e in reversed(self._activity) if e["vm"] == vm), None)
-        if part and last and (last["agent"], last["command"]) == (agent, command):
-            yield last
-            return
-        event = {"id": next(self._ids), "time": time.time(), "vm": vm, "agent": agent,
-                 "command": command, "state": "running", "ms": None, "detail": ""}
-        self._activity.append(event)
+        with self._lock:
+            event = next((e for e in reversed(self._activity) if e["vm"] == vm), None)
+            if not part or not event or (event["agent"], event["command"]) != (agent, command):
+                event = {"id": next(self._ids), "time": time.time(), "vm": vm, "agent": agent,
+                         "command": command, "state": "running", "ms": None, "detail": ""}
+                self._activity.append(event)
         start = time.monotonic()
         try:
             yield event

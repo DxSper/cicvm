@@ -49,17 +49,19 @@ class Console:
     def wait(self, pattern: str, offset: int, timeout: float, alive=lambda: True) -> tuple[str | None, int]:
         """Return (first matching line, offset after it), or (None, where to resume)."""
         wanted = re.compile(pattern)
-        deadline = time.monotonic() + timeout
+        deadline, limit = time.monotonic() + timeout, CHUNK
         while True:
-            data = self._bytes(offset)
+            data = self._bytes(offset, limit)
             whole = data[:data.rfind(b"\n") + 1]
             for raw in whole.splitlines(keepends=True):
                 offset += len(raw)
                 line = raw.decode("latin-1").strip("\r\n\0")
                 if wanted.search(line):
                     return line, offset
-            if len(data) == CHUNK and whole:
+            if len(data) == limit:
+                limit = CHUNK if whole else 2 * limit       # a line can be longer than CHUNK
                 continue
+            limit = CHUNK
             if time.monotonic() > deadline or not alive():
                 return None, offset
             time.sleep(0.1)

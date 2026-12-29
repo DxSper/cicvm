@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from . import __version__
-from .car import DEVICES, KEYS, KNOB, ROTATION
+from .car import DEVICES, GET, KEYS, KNOB, ROTATION, SET, STATUS
 from .client import DEFAULT_PORT, ApiError, Client
 from .paths import Paths, SetupError
 from .phone import ANDROID_AUTO
@@ -24,6 +25,7 @@ from .trace import PORT, Status, listen, statuses
 FAILED, NO_MATCH = 125, 1      # like docker: apart from what the guest's commands return
 FOLLOW_INTERVAL = 0.2
 MAX_TURN = 200
+OPERATIONS = {SET: "set", GET: "get", STATUS: "status"}
 TRIP = {"speed": "km/h", "range": "km", "consumption": "l/100 km", "average_speed": "km/h"}
 
 
@@ -165,7 +167,7 @@ def ls(vm: Client, args) -> None:
 # ---- guest
 
 def sh(vm: Client, args) -> int:
-    command = " ".join(args.command) or sys.stdin.read().strip()
+    command = " ".join(args.command) if args.command else sys.stdin.read().strip()
     output, status = vm.run(command, args.timeout)
     emit(args, {"output": output, "status": status}, output.removesuffix("\n"))
     return status
@@ -218,22 +220,98 @@ def log(vm: Client, args) -> None:
         if not chunk:
             break
         text += chunk
+    rest = ""
+    if args.follow:             # the end of the last line is still to come
+        text, _, rest = text.rpartition("\n")
     lines = [line for line in text.splitlines() if wanted.search(line)][-args.lines:]
     emit(args, {"lines": lines, "offset": offset}, "\n".join(lines))
-    rest = ""
     while args.follow:
         time.sleep(FOLLOW_INTERVAL)
         text, offset = vm.log(offset)
         *whole, rest = (rest + text).split("\n")
         for line in whole:
             if wanted.search(line):
-                print(line, flush=True)
+                emit(args, {"lines": [line], "offset": offset}, line)
 
 
 def wait(vm: Client, args) -> int:
     line, offset = vm.wait(args.pattern, args.start, args.timeout)
     emit(args, {"line": line, "offset": offset}, line)
+    args.start = offset         # for the next one in a script
     return NO_MATCH if line is None else 0
+
+
+def play(vm: Client, args) -> int:
+    """Run a script whose lines are cicvm commands, until one fails."""
+    steps = []
+    commands = parser()
+    for number, text in enumerate(Path(args.file).read_text("utf-8-sig").splitlines(), 1):
+        try:
+            words = shlex.split(text, comments=True)
+            if words[:1] == ["sleep"]:
+                steps.append((text, float(words[1])))
+            elif words:
+                step = commands.parse_args((["--json"] if args.json else []) + words)
+                if step.action in (serve, setup, play):
+                    raise ValueError(f"{words[0]} cannot be part of a script")
+                steps.append((text, step))
+        except (ValueError, IndexError, SystemExit) as e:
+            reason = "" if isinstance(e, SystemExit) else f" ({e})"     # argparse has printed it
+            raise ValueError(f"{args.file}:{number}: {text.strip()}{reason}") from None
+    offset = end_of_log(vm)
+    for text, step in steps:
+        if not args.json:
+            print(f"> {text.strip()}", flush=True)
+        if isinstance(step, float):
+            time.sleep(step)
+            continue
+        waits = step.action is wait
+        if waits and step.start is None:        # not to miss what an earlier step has just caused
+            step.start = offset
+        if status := step.action(vm, step):
+            return status
+        if waits:
+            offset = step.start
+    return 0
+
+
+def end_of_log(vm: Client) -> int:
+    offset, text = 0, " "
+    while text:
+        text, offset = vm.log(offset)
+    return offset
+
+
+def rectangle(text: str) -> tuple[int, int, int, int]:
+    x, y, width, height = map(int, text.split(","))
+    if min(x, y) < 0 or min(width, height) < 1:
+        raise ValueError
+    return x, y, x + width, y + height
+
+
+def expect(vm: Client, args) -> int:
+    """Wait until the display looks like a picture."""
+    from io import BytesIO
+
+    from PIL import Image, ImageChops
+
+    def load(source) -> Image.Image:
+        with Image.open(source) as image:
+            return image.convert("RGB").crop(args.region or (0, 0, *image.size))
+
+    wanted = load(args.file)
+    deadline = time.monotonic() + args.timeout
+    while True:
+        shown = load(BytesIO(vm.screenshot()))
+        if shown.size != wanted.size:
+            raise ValueError(f"{args.file} has not the size of the display")
+        difference = max(high for _, high in ImageChops.difference(shown, wanted).getextrema())
+        found = difference <= args.tolerance
+        if found or time.monotonic() > deadline:
+            break
+        time.sleep(FOLLOW_INTERVAL)
+    emit(args, {"found": found, "difference": difference}, None if found else f"largest difference: {difference}")
+    return 0 if found else NO_MATCH
 
 
 def shot(vm: Client, args) -> None:
@@ -276,6 +354,8 @@ def imitate(vm: Client, messages: Iterable[Status], command: str) -> int:
             continue
         count += 1
         if (message.block, message.function) == (KNOB, ROTATION):       # tells where the knob is, not how far it went
+            if len(message.data) < 5:
+                continue
             before, position = position, int.from_bytes(message.data[3:5], "big")
             if before is not None and (steps := (position - before + 0x8000) % 0x10000 - 0x8000):
                 vm.turn(max(-MAX_TURN, min(steps, MAX_TURN)), command)
@@ -332,6 +412,19 @@ def most_function(text: str) -> int:
 
 def most(vm: Client, args) -> None:
     vm.most(*args.source, args.function, b"".join(args.data))
+
+
+def listen_most(vm: Client, args) -> None:
+    offset = vm.traffic()[1]
+    while True:
+        messages, offset = vm.traffic(offset)
+        for m in messages:
+            if args.device in (None, (m["block"], m["instance"])):
+                at = time.strftime("%H:%M:%S", time.localtime(m["time"])) + f"{m['time'] % 1:.3f}"[1:]
+                operation = OPERATIONS.get(m["operation"], f"{m['operation']:X}")
+                emit(args, m, f"{at} {'->' if m['to_cic'] else '<-'} CIC  {m['block']:02X}:{m['instance']:02X} "
+                              f"{m['function']:03X} {operation:6} {bytes.fromhex(m['data']).hex(' ')}".rstrip())
+        time.sleep(FOLLOW_INTERVAL)
 
 
 # ---- USB
@@ -476,8 +569,8 @@ def stats(vm: Client, args) -> None:
 
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(prog="cicvm", description="Run and drive BMW CIC virtual machines.",
-                                   epilog=f"Exit status: the guest command's own for 'sh', {NO_MATCH} when 'wait' "
-                                          f"finds nothing, {FAILED} when cicvm itself fails.")
+                                   epilog=f"Exit status: the guest command's own for 'sh', {NO_MATCH} when 'wait' or "
+                                          f"'expect' finds nothing, {FAILED} when cicvm itself fails.")
     root.add_argument("-n", "--vm", default=os.environ.get("CICVM_VM", "default"), help="VM name [default]")
     root.add_argument("--agent", default=os.environ.get("CICVM_AGENT", ""),
                       help="name shown in the activity log [$CICVM_AGENT]")
@@ -526,6 +619,13 @@ def parser() -> argparse.ArgumentParser:
 
     c = add(commands, "shot", shot, "save the display as PNG")
     c.add_argument("file", nargs="?", default="screen.png")
+    c = add(commands, "expect", expect, "wait until the display looks like a picture saved by 'shot'")
+    c.add_argument("file")
+    c.add_argument("--region", type=rectangle, metavar="X,Y,W,H", help="compare only this part")
+    c.add_argument("--tolerance", type=int, default=0, metavar="N", help="accepted difference of colour, 0 to 255")
+    c.add_argument("-t", "--timeout", type=float, default=10, metavar="S")
+    c = add(commands, "play", play, "run a script whose lines are cicvm commands, until one fails")
+    c.add_argument("file")
     c = add(commands, "video", video, "record what the CIC sends to its video decoder, until it stops or Ctrl+C")
     c.add_argument("file", nargs="?", default="video.h264")
     c.add_argument("-t", "--timeout", type=float, default=60, metavar="S", help="how long to wait for a picture")
@@ -553,6 +653,8 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("source", type=most_source, metavar="BLOCK:INSTANCE", help="sender, in hexadecimal, such as 15:0C")
     c.add_argument("function", type=most_function, help="in hexadecimal, such as C04")
     c.add_argument("data", type=bytes.fromhex, nargs="*", help="bytes in hexadecimal")
+    c = add(commands, "listen", listen_most, "print what the CIC and the car tell each other on MOST, until Ctrl+C")
+    c.add_argument("device", type=most_source, nargs="?", metavar="BLOCK:INSTANCE", help="only this one")
 
     usb = nested("usb", "USB sticks")
     c = add(usb, "plug", usb_plug, "plug a folder or a disk image, print its mount point")
@@ -608,7 +710,7 @@ def parser() -> argparse.ArgumentParser:
     add(commands, "test", test, "check everything an installer needs, on a VM of its own") \
         .add_argument("--quick", action="store_true", help="without the reboot, which takes minutes")
     add(commands, "serve", serve, "run the service in the foreground") \
-        .add_argument("--port", type=int, default=int(os.environ.get("CICVM_PORT", DEFAULT_PORT)))
+        .add_argument("--port", type=int, default=os.environ.get("CICVM_PORT", DEFAULT_PORT))
     add(commands, "quit", quit_service, "stop every VM and the service")
     return root
 

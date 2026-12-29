@@ -169,7 +169,7 @@ class Image:
         self._file = open(path, "rb")
         try:
             self._load()
-        except (struct.error, FatError) as e:
+        except (struct.error, TypeError, FatError) as e:
             self._file.close()
             raise FatError(f"no FAT volume in {path}") from e
 
@@ -254,8 +254,8 @@ class Image:
             raw, parent = pending.pop(0)
             for entry in self._directory(raw, parent):
                 found.append(entry)
-                if len(found) >= MAX_ENTRIES:
-                    return found
+                if len(found) > MAX_ENTRIES:
+                    raise FatError(f"more than {MAX_ENTRIES} files on the stick")
                 if entry.is_dir and entry.cluster not in visited:
                     visited.add(entry.cluster)
                     pending.append((self._chain(entry.cluster), entry.path + "/"))
@@ -265,5 +265,8 @@ class Image:
         wanted = name.replace("\\", "/").strip("/").lower()
         for entry in self.entries():
             if not entry.is_dir and entry.path.lower() == wanted:
-                return self._chain(entry.cluster)[:entry.size]
+                content = self._chain(entry.cluster)[:entry.size]
+                if len(content) != entry.size:
+                    raise FatError(f"damaged file on the stick: {entry.path}")
+                return content
         raise FileNotFoundError(f"no such file on the stick: {name}")

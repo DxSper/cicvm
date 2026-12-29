@@ -32,8 +32,12 @@ class Viewer:
         for unit in units:
             self._queue.put(unit)
 
-    def put(self, unit: bytes | None) -> None:
-        self._queue.put(unit if self._queue.qsize() < VIEWER_UNITS else None)
+    def put(self, unit: bytes | None) -> bool:
+        """False when it gets no more: the playback ended, or it reads too slowly."""
+        if self._queue.qsize() >= VIEWER_UNITS:
+            unit = None
+        self._queue.put(unit)
+        return unit is not None
 
     def next(self, timeout: float | None = None) -> bytes | None:
         """The next NAL unit, or None when none came in time or the playback ended (`closed`)."""
@@ -57,6 +61,7 @@ class Viewer:
 
     def close(self) -> None:
         self.closed = True
+        self._queue.put(None)           # wakes who waits in next()
         self._video.leave(self)
 
 
@@ -155,7 +160,7 @@ class Video(threading.Thread):
             if self._count:
                 self._send(None)
             self._pictures, self._decodable, self._count = [], False, 0
-        self._decoder.restart()
+            self._decoder.restart()
 
     def close(self) -> None:
         self._closed.set()
@@ -177,6 +182,7 @@ class Video(threading.Thread):
                 word, = struct.unpack(">I", self._read(s, 4))
                 piece = self._read(s, word & (LAST - 1))
                 if not word:
+                    unit = None
                     self.cut()
                 elif word & FIRST:
                     unit = piece
@@ -208,8 +214,8 @@ class Video(threading.Thread):
     def _add(self, unit: bytes) -> None:
         kind, starts_picture = unit[0] & 31, len(unit) > 1 and unit[1] & 0x80
         data = START_CODE + unit
-        self._decoder.put(data)
         with self._lock:
+            self._decoder.put(data)
             if kind == SEQUENCE:
                 self._parameters = [data]
             elif kind == PARAMETERS:
@@ -231,5 +237,4 @@ class Video(threading.Thread):
             self._send(data)
 
     def _send(self, unit: bytes | None) -> None:
-        for viewer in self._viewers:
-            viewer.put(unit)
+        self._viewers = [viewer for viewer in self._viewers if viewer.put(unit)]

@@ -18,6 +18,9 @@ dev = ["httpx", "pytest", "ruff"]
 [project.scripts]
 cicvm = "cicvm.cli:main"
 
+[project.entry-points.pytest11]
+cicvm = "cicvm.pytest_plugin"
+
 [tool.hatch.version]
 path = "cicvm/__init__.py"
 

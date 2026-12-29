@@ -1,11 +1,12 @@
 """What a VM changed in its flash, disk and EEPROM."""
 
 import re
+from itertools import zip_longest
 
 # A USB stick is mounted there too, and is not part of the CIC.
 LIST = ('(bad=0; for d in /mnt/*; do case "$d" in /mnt/umass*) ;; *) ls -laR "$d" || bad=1;; esac; done; '
         'exit $bad)')
-ENTRY = re.compile(r"([-a-z])(\S+)\s+\d+\s+\S+\s+\S+\s+(\d+) (\w{3} \d\d\s+\S+) (.+)")
+ENTRY = re.compile(r"([-a-z])(\S+)\s+\d+\s+\S+\s+\S+\s+(\d+) (\w{3} +\d+\s+\S+) (.+)")
 NEAR = 16       # bytes: closer EEPROM changes make one range
 
 
@@ -29,7 +30,7 @@ def parse(listing: str) -> dict[str, str]:
 def ranges(before: bytes, after: bytes) -> list[tuple[int, int]]:
     """First and last address of each changed part."""
     found: list[tuple[int, int]] = []
-    for i, (a, b) in enumerate(zip(before, after)):
+    for i, (a, b) in enumerate(zip_longest(before, after)):
         if a != b:
             if found and i - found[-1][1] <= NEAR:
                 found[-1] = found[-1][0], i

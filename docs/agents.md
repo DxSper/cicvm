@@ -6,6 +6,7 @@ Everything goes through one local service on `127.0.0.1:7785`. The CLI, the inte
 
 - A command returns when its effect is done. `up` waits for the display and the shell, `usb plug` for the mount.
 - `cicvm sh` returns the exit status of the guest command. cicvm's own failures return 125.
+- `cicvm sh` gives up after 60 seconds: `cicvm sh -t 600 ...` leaves time to a slow installer.
 - The guest shell keeps its directory and variables between commands. `exit` starts a new one.
 - `cicvm test` tries everything an installer needs on a VM of its own, in about three minutes, and returns 0 if all of it works. `--quick` leaves out the reboot.
 - Quote the whole guest command. Git Bash rewrites an argument that starts with `/`: start it with `//`.
@@ -68,7 +69,7 @@ cicvm changes
 ~ eeprom 0x0120-0x0127
 ```
 
-`changes` compares the flash and the EEPROM with the last snapshot saved or loaded, also after a `reboot`. The CIC writes some files of its own. A file counts as changed when its size, mode or date differs. The CIC gives dates to the minute, so a rewrite of the same size within the same minute is not seen.
+`changes` compares the flash, the hard disk and the EEPROM with the last snapshot saved or loaded, also after a `reboot`. The CIC writes some files of its own. A file counts as changed when its size, mode or date differs. The CIC gives dates to the minute, so a rewrite of the same size within the same minute is not seen.
 
 ## Waiting for the log without missing a line
 
@@ -79,6 +80,24 @@ offset=$(cicvm --json log -l 1 | jq .offset)
 cicvm key menu
 cicvm wait 'pattern' --from $offset -t 30
 ```
+
+## A script for the display
+
+`cicvm play FILE` runs a file whose lines are cicvm commands, and stops at the first one that fails with its exit status:
+
+```
+# open the menu and check that it looks as before
+key menu
+wait 'pattern' -t 5
+sleep 1
+expect menu.png --region 0,80,800,340 --tolerance 12
+sh 'test -f /mnt/HBpersistence/app/start.sh'
+```
+
+- `sleep` is the only extra word. `#` starts a comment.
+- A `wait` also sees what the lines before it caused, back to the previous `wait`.
+- The whole file is checked before the first line runs.
+- `expect` waits up to 10 seconds for the display to look like a picture taken by `shot`. `--region` leaves out what changes, such as the clock. Pictures that move, such as a highlight fading in, need some `--tolerance`.
 
 ## From Python
 
@@ -92,6 +111,16 @@ output, status = vm.run("pidin info")
 vm.press("menu")
 open("screen.png", "wb").write(vm.screenshot())
 ```
+
+With pytest, the `cicvm` fixture gives each test a VM of its own, and stops it afterwards:
+
+```python
+def test_installer(cicvm):
+    cicvm.plug("dist/installer")
+    assert cicvm.wait("installed", start=0, timeout=300)[0]
+```
+
+`pytest --cicvm-snapshot clean` starts every test from that snapshot.
 
 Any other language can use the HTTP API. Its reference is on <http://127.0.0.1:7785/docs>.
 
@@ -147,6 +176,13 @@ $ cicvm mirror 169.254.10.20
 
 ```console
 $ cicvm most 15:02 401 00 00 02 01
+```
+
+`cicvm listen` prints what the CIC and the car tell each other, or only what concerns one device. Here is a turn of the knob:
+
+```console
+$ cicvm listen E5:01
+01:00:21.771 -> CIC  E5:01 C10 status 01 1d 1a 10 04 1e 00
 ```
 
 - The network has the senders `05:00` (vehicle), `E0:00` (instrument cluster), `15:0C` (panel), `15:02` (steering wheel) and `E5:01` (iDrive). The CIC ignores messages from others.

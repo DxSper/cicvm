@@ -27,12 +27,14 @@ def install_engine(paths: Paths) -> None:
     expected = _download(ENGINE_ZIP + ".sha256").split()[0].decode()
     if hashlib.sha256(archive).hexdigest() != expected:
         raise SetupError(f"{ENGINE_ZIP} is damaged, try again")
+    stamp = paths.engine.with_name(ENGINE_STAMP)
     try:
+        stamp.unlink(missing_ok=True)       # an interrupted copy must not pass for a complete one
         with zipfile.ZipFile(io.BytesIO(archive)) as z:
             z.extractall(paths.engine.parent)
     except PermissionError:
         raise SetupError("the engine is in use: run cicvm quit first") from None
-    paths.engine.with_name(ENGINE_STAMP).write_text(__version__)
+    stamp.write_text(__version__)
 
 
 def install_firmware(paths: Paths, source: Path) -> None:
@@ -40,5 +42,7 @@ def install_firmware(paths: Paths, source: Path) -> None:
     if missing:
         raise SetupError(f"{source} has no {' and no '.join(missing)}")
     paths.firmware.mkdir(parents=True, exist_ok=True)
+    if source.samefile(paths.firmware):
+        return
     for name in FIRMWARE_FILES:
         shutil.copy2(source / name, paths.firmware / name)

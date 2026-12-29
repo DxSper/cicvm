@@ -19,6 +19,7 @@ from .phone import ANDROID_AUTO
 HOST = "127.0.0.1"
 DEFAULT_PORT = 7785
 START_TIMEOUT = 20
+RIVAL_TIMEOUT = 3      # another client may have started the service first
 
 
 class ApiError(RuntimeError):
@@ -59,7 +60,9 @@ class Client:
                 creationflags=flags, start_new_session=os.name != "nt")
         deadline = time.monotonic() + START_TIMEOUT
         while not self.running():
-            if process.poll() is not None or time.monotonic() > deadline:
+            if process.poll() is not None:
+                deadline = min(deadline, time.monotonic() + RIVAL_TIMEOUT)
+            if time.monotonic() > deadline:
                 raise ConnectionError(f"the service did not start, see {home / 'service.log'}")
             time.sleep(0.1)
 
@@ -74,8 +77,10 @@ class Client:
                 try:
                     details = json.loads(response.read())
                 except ValueError:
+                    details = None
+                if not isinstance(details, dict):
                     details = {}
-                if response.status == 422 and "detail" in details:
+                if response.status == 422 and isinstance(details.get("detail"), list):
                     details["error"] = "; ".join(d["msg"] for d in details["detail"])
                 raise ApiError(response.status, details)
             yield response
@@ -92,7 +97,7 @@ class Client:
     def _vm(self, method: str, path: str = "", body: dict | None = None, **query):
         query = {k: v for k, v in query.items() if v is not None}
         suffix = f"?{urlencode(query)}" if query else ""
-        return self.call(method, f"/api/vms/{quote(self.vm)}{path}{suffix}", body)
+        return self.call(method, f"/api/vms/{quote(self.vm, safe='')}{path}{suffix}", body)
 
     # ---- service
 
@@ -103,7 +108,7 @@ class Client:
         return self.call("GET", "/api/vms")
 
     def activity(self, all_vms: bool = False) -> list[dict]:
-        return self.call("GET", "/api/activity" + ("" if all_vms else f"?vm={quote(self.vm)}"))
+        return self.call("GET", "/api/activity" + ("" if all_vms else f"?vm={quote(self.vm, safe='')}"))
 
     def quit(self) -> None:
         self.call("POST", "/api/quit")
@@ -180,6 +185,11 @@ class Client:
         """Send a MOST status message, as a device of the car."""
         self._vm("POST", "/most", {"block": block, "instance": instance, "function": function, "data": data.hex(),
                                    "part_of": part_of})
+
+    def traffic(self, start: int | None = None) -> tuple[list[dict], int]:
+        """The MOST messages from number `start` in both directions, and the number of the next one."""
+        reply = self._vm("GET", "/most", **{"from": start})
+        return reply["messages"], reply["offset"]
 
     def connect(self, ports: list[tuple[int, int]] = ()) -> dict:
         """Plug a network adapter. `ports`: (port of this computer or 0 for any, port of the CIC)."""

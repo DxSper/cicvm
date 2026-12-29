@@ -11,6 +11,7 @@ import socket
 import struct
 import threading
 import time
+from collections import deque
 from datetime import datetime, timedelta
 from typing import NamedTuple
 
@@ -42,6 +43,7 @@ IGNITION_PERIOD = 2                     # the CIC forgets the ignition after 5 s
 
 HMI = 0x1D
 MAX_DATA = 238
+REMEMBERED = 4096                       # messages kept for `cicvm listen`
 MAX_VOLUME_STEPS = 4
 
 # name: (field, direction, bits)
@@ -80,6 +82,17 @@ class Trip(NamedTuple):
         return {key: data for values, key, data in holders if not changed or values & set(changed)}
 
 
+class Message(NamedTuple):
+    """One message on the network, in either direction."""
+    time: float
+    to_cic: bool
+    block: int
+    instance: int
+    function: int
+    operation: int
+    data: str
+
+
 def clock(now: datetime) -> bytes:
     no_weekday = 15
     return struct.pack(CLOCK_LAYOUT, 0, 5, now.hour, now.minute, now.second, now.day, no_weekday, now.month, now.year)
@@ -95,6 +108,8 @@ def messages(frame: bytes):
     at = 2
     while at + 12 <= len(frame):
         _length, _node, block, instance, function, operation, _, size = struct.unpack_from(">BHBBHBBB", frame, at)
+        if at + 14 + size > len(frame):
+            return
         yield (block, instance), function, operation, frame[at + 12:at + 12 + size]
         at += size + 14
 
@@ -113,6 +128,8 @@ class Car:
         self._last_ignition, self._minute = 0.0, None
         self._ahead = 0.0               # of the clock of this computer, in seconds
         self._lock = threading.RLock()
+        self._traffic: deque[Message] = deque(maxlen=REMEMBERED)
+        self._messages = 0              # since the start
         self._configured = threading.Event()
         self._closed = False
         threading.Thread(target=self._listen, daemon=True, name="car").start()
@@ -153,8 +170,10 @@ class Car:
 
     def press(self, name: str, hold: float = 0.1) -> None:
         self.key(name, True)
-        time.sleep(hold)
-        self.key(name, False)
+        try:
+            time.sleep(hold)
+        finally:
+            self.key(name, False)
 
     def volume(self, steps: int) -> None:
         """Turn the volume knob. Positive is louder."""
@@ -185,6 +204,20 @@ class Car:
             elif (block, instance) in LASTING:
                 self._present[block, instance, function] = data
 
+    def traffic(self, start: int | None = None) -> tuple[list[Message], int]:
+        """The messages from number `start`, and the number of the next one. Without `start`, only that number."""
+        with self._lock:
+            if start is None:
+                return [], self._messages
+            if start > self._messages:      # numbers of a VM that has been replaced
+                start = 0
+            new = min(self._messages - start, len(self._traffic))
+            return list(self._traffic)[len(self._traffic) - new:], self._messages
+
+    def _note(self, to_cic: bool, block: tuple[int, int], function: int, operation: int, data: bytes) -> None:
+        self._traffic.append(Message(time.time(), to_cic, *block, function, operation, data.hex()))
+        self._messages += 1
+
     def close(self) -> None:
         self._closed = True
         self._socket.close()
@@ -197,6 +230,7 @@ class Car:
                                STATUS, 0, len(data), 0, 0xFF)
             self._sent = (self._sent + 1) & 0xFF
             self._send(MESSAGES, head + data + b"\xfa\xde")
+            self._note(True, (block, instance), function, STATUS, data)
 
     def _now(self) -> datetime:
         return datetime.now() + timedelta(seconds=self._ahead)
@@ -214,11 +248,12 @@ class Car:
     def _listen(self) -> None:
         while not self._closed:
             try:
-                self._repeat()
+                with self._lock:
+                    self._repeat()
                 line = self._socket.recv(4096).decode()
-                if line[:2] == "c ":
+                if len(line) > 4 and line[:2] == "c ":
                     self._receive(int(line[2]), bytes.fromhex(line[4:]))
-            except (TimeoutError, ConnectionResetError, ValueError):
+            except (TimeoutError, ConnectionResetError, ValueError, OverflowError):
                 continue
             except OSError:
                 return
@@ -248,6 +283,7 @@ class Car:
 
     def _answer(self, block: tuple[int, int], function: int, operation: int, data: bytes) -> None:
         with self._lock:
+            self._note(False, block, function, operation, data)
             if block[0] == NET_BLOCK and (function, operation) == (FBLOCK_IDS, GET):
                 self._send_message(*block, FBLOCK_IDS, bytes(sum(DEVICES, ())))
             elif function == NOTIFICATION and operation == SET:
@@ -266,5 +302,5 @@ class Car:
             self._send_position()
         elif (block, function) == (CLUSTER, CLOCK):
             self._send_message(*block, function, clock(self._now()))
-        elif present := self._present.get((*block, function)):
+        elif (present := self._present.get((*block, function))) is not None:
             self._send_message(*block, function, present)

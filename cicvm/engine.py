@@ -133,13 +133,15 @@ class Engine:
         with open(self._output, "wb") as out:
             self._process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
                                              stdout=out, stderr=out, creationflags=flags)
-        self._free_job = _kill_with_parent(self._process)
+        self._free_job = lambda: None
+        self._usage_lock = threading.Lock()
         self._stats = psutil.Process(self._process.pid)
         self._usage = {"cores": 0.0, "memory": 0}
         self._samples = deque([(time.monotonic(), 0.0)])     # time, processor seconds used
         try:
+            self._free_job = _kill_with_parent(self._process)
             self.monitor = Monitor(monitor)
-        except OSError as e:
+        except (OSError, EngineError) as e:
             self.stop()
             raise EngineError(self.last_words() or str(e)) from e
 
@@ -154,8 +156,8 @@ class Engine:
     def usage(self) -> dict:
         """Processor use in cores, averaged over the last minute, and memory in MB."""
         now, samples = time.monotonic(), self._samples
-        if now - samples[-1][0] > USAGE_INTERVAL:
-            with contextlib.suppress(psutil.Error):
+        with self._usage_lock, contextlib.suppress(psutil.Error):
+            if now - samples[-1][0] > USAGE_INTERVAL:
                 times = self._stats.cpu_times()
                 samples.append((now, times.user + times.system))
                 while samples[1][0] <= now - USAGE_PERIOD:
@@ -168,9 +170,11 @@ class Engine:
     def stop(self) -> None:
         if self.alive:
             self._process.kill()
-        self._process.wait(10)
-        free, self._free_job = self._free_job, lambda: None
-        free()
+        try:
+            self._process.wait(10)
+        finally:
+            free, self._free_job = self._free_job, lambda: None
+            free()
         if hasattr(self, "monitor"):
             self.monitor.close()
 

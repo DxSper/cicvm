@@ -67,6 +67,7 @@ class Shell:
         lost = b"_L%s_" % mark
         rescue = b" || { echo _L''%s_ >&2; exec >&2; }" % mark
         self.drain()
+        self._socket.settimeout(timeout)
         before = psutil.cpu_times()
         # With eval, ksh reads every line before it runs one, and "&" or "#" may end the command.
         typed = b"eval '%s'; echo " % command.encode().replace(b"'", b"'\\''")
@@ -97,11 +98,13 @@ class Shell:
     def _interrupt(self) -> None:
         """Stop the command and wait for the prompt: what is typed before it can be lost."""
         self._socket.sendall(self.INTERRUPT)
-        self._socket.settimeout(INTERRUPT_TIME)
-        data = b""
+        data, deadline = b"", time.monotonic() + INTERRUPT_TIME
         with contextlib.suppress(TimeoutError):
-            while not data.endswith(b"# ") and (chunk := self._socket.recv(65536)):
-                data += chunk
+            while not data.endswith(b"# ") and (left := deadline - time.monotonic()) > 0:
+                self._socket.settimeout(left)
+                if not (chunk := self._socket.recv(65536)):
+                    return
+                data = (data + chunk)[-2:]
 
     @staticmethod
     def _clean(data: bytes, echo: bytes) -> str:
@@ -110,12 +113,11 @@ class Shell:
         return body.decode("latin-1").replace("\r", "")
 
     def drain(self) -> None:
+        deadline = time.monotonic() + INTERRUPT_TIME
         self._socket.settimeout(0)
-        try:
-            while self._socket.recv(65536):
+        with contextlib.suppress(OSError):
+            while time.monotonic() < deadline and self._socket.recv(65536):
                 pass
-        except OSError:
-            pass
 
     def close(self) -> None:
         self._socket.close()

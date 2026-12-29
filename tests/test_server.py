@@ -1,25 +1,10 @@
 from types import SimpleNamespace
 
 import pytest
-from fastapi.testclient import TestClient
+from conftest import LOCAL
 
 from cicvm import cli
-from cicvm.paths import Paths
-from cicvm.server import create_app
 from cicvm.vm import FAULTS, VM, VMError, unfit_for_windows
-
-LOCAL = "http://127.0.0.1:7785"
-
-
-@pytest.fixture
-def app(tmp_path):
-    return create_app(Paths(tmp_path, tmp_path / "engine.exe", tmp_path / "firmware"))
-
-
-@pytest.fixture
-def http(app):
-    with TestClient(app, base_url=LOCAL) as client:
-        yield client
 
 
 def test_other_sites_are_refused(http):
@@ -173,3 +158,37 @@ def test_copies_name_a_path_of_the_cic(path):
 ])
 def test_names_windows_cannot_hold(names, found):
     assert unfit_for_windows(names) == found
+
+
+def test_the_parts_of_a_command_tell_a_failure(app):
+    fleet = app.state.fleet
+    with fleet.record("a", "bob", "replay x", part=True):
+        pass
+    with pytest.raises(VMError), fleet.record("a", "bob", "replay x", part=True):
+        raise VMError("gone")
+    event, = fleet.activity("a")
+    assert (event["state"], event["detail"]) == ("failed", "gone")
+
+
+def test_a_late_stop_spares_the_next_vm_of_that_name(app, monkeypatch):
+    fleet = app.state.fleet
+    old = fleet.get("a", create=True)
+
+    def replaced():
+        del fleet._vms["a"]
+        fleet.get("a", create=True)
+
+    monkeypatch.setattr(old, "stop", replaced)
+    fleet.remove("a")
+    assert fleet.get("a") is not old
+
+
+def test_one_vm_that_does_not_stop_spares_no_other(app, monkeypatch):
+    fleet, stopped = app.state.fleet, []
+    first, second = (fleet.get(name, create=True) for name in "ab")
+    monkeypatch.setattr(first, "stop", lambda: 1 / 0)
+    monkeypatch.setattr(second, "stop", lambda: stopped.append("b"))
+    with pytest.raises(ExceptionGroup):
+        fleet.stop_all()
+    assert stopped == ["b"]
+    monkeypatch.undo()

@@ -27,7 +27,7 @@ The CIC is the computer behind the iDrive screen of BMWs built around 2008 to 20
 You need Windows 10 or later, a 64-bit processor with AVX2, Python 3.11 and two images, `ifs.bin` and `flash.img`. Build the images with [IDEmu](https://github.com/herrbimmer/IDEmu) from software you are entitled to use: it writes them to its `cic` folder. None is distributed here.
 
 ```sh
-pip install https://github.com/DxSper/cicvm/releases/download/v1.12.0/cicvm-1.12.0-py3-none-any.whl
+pip install https://github.com/DxSper/cicvm/releases/download/v1.13.0/cicvm-1.13.0-py3-none-any.whl
 cicvm setup path/to/IDEmu/cic
 ```
 
@@ -37,7 +37,7 @@ cicvm setup path/to/IDEmu/cic
 
 ```console
 $ cicvm up
-default is ready (9.2 s)
+default is ready (1.4 s)
 
 $ cicvm sh uname -a
 QNX l6target 6.3.2 2009/10/30-15:33:18EDT HB_SH7785 shle
@@ -56,7 +56,7 @@ clean restored in 31 ms
 $ cicvm ui
 ```
 
-The first `up` boots the CIC, which takes a few minutes. Later ones resume from a snapshot, always the same: use `reboot` to test what survives a power cut.
+The first `up` boots the CIC, which takes one to three minutes. Later ones resume from a snapshot, always the same: use `reboot` to test what survives a power cut.
 
 | Command | |
 | --- | --- |
@@ -66,9 +66,10 @@ The first `up` boots the CIC, which takes a few minutes. Later ones resume from 
 | `changes` | what an installer changed in the flash, hard disk and EEPROM |
 | `log` `wait` | system log: read, follow, wait for a line |
 | `shot` `key` `turn` `volume` | display and controls |
+| `play` `expect` | run a file of commands, wait until the display looks like a picture |
 | `car` | speed, range, consumption |
 | `record` `replay` `mirror` | messages of a real car: record, play, or follow live |
-| `most` | any other message of the car |
+| `most` `listen` | send any other message of the car, watch both directions |
 | `video` | record what the CIC sends to its video decoder |
 | `usb` | plug, unplug, list and get files |
 | `net` | network adapter: plug, open ports, unplug |
@@ -87,7 +88,7 @@ The first `up` boots the CIC, which takes a few minutes. Later ones resume from 
 
 - The display takes the mouse wheel, Page Up and Page Down to turn, the arrow keys, Enter, Escape, `M` for the menu and `O` for options. The knob on the right does the same.
 - Log, Terminal, Activity and Video open from the bar under the display. Network, Android phone, Snapshots and Engine unfold on the right.
-- CPU is the average over the last minute. 100% is one processor core. An idle CIC still works a good part of the time: pause a VM you do not use, and it resumes at the next command.
+- CPU is the average over the last minute. 100% is one processor core. An idle CIC still takes about a third of one: pause a VM you do not use, and it resumes at the next command.
 
 ![What an agent did on a VM](docs/images/activity.png)
 

@@ -8,8 +8,8 @@ from collections.abc import Iterable, Iterator
 from typing import NamedTuple
 
 PORT = 7331
-STATUS_LINE = re.compile(r"\[(\w\w):(\w\w)=>HMI (\d+):(\d\d):(\d\d\.\d+)\] "
-                         r"0x(\w+) 0xC - \((\d+)\) ?((?:[0-9A-F]{2}(?: |$))*)")
+STATUS_LINE = re.compile(r"\[([0-9A-F]{2}):([0-9A-F]{2})=>HMI (\d+):(\d\d):(\d\d\.\d+)\] "
+                         r"0x([0-9A-Fa-f]+) 0xC - \((\d+)\) ?((?:[0-9A-F]{2}(?: |$))*)")
 
 
 class Status(NamedTuple):
@@ -31,6 +31,8 @@ def listen(host: str, port: int) -> Iterator[str]:
             except TimeoutError:
                 continue
             if not received:
+                if rest:
+                    yield rest
                 return
             *lines, rest = (rest + received).split("\n")
             yield from lines
@@ -39,7 +41,7 @@ def listen(host: str, port: int) -> Iterator[str]:
 def statuses(lines: Iterable[str]) -> Iterator[Status]:
     """What the devices of the car told the HMI. Messages that the trace cuts short are left out."""
     for line in lines:
-        if not (found := STATUS_LINE.search(line)):
+        if not (found := STATUS_LINE.search(line.rstrip("\r\n"))):
             continue
         block, instance, h, m, s, function, size, data = found.groups()
         content = bytes.fromhex(data)[:int(size)]       # the same bytes follow as text, and may look like more

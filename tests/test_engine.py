@@ -1,3 +1,4 @@
+import threading
 from collections import deque
 from types import SimpleNamespace
 
@@ -9,7 +10,7 @@ from cicvm import engine
 def test_processor_use_is_averaged_over_the_last_minute(monkeypatch):
     now, used = 0.0, 0.0
     vm = object.__new__(engine.Engine)
-    vm._usage, vm._samples = {}, deque([(0.0, 0.0)])
+    vm._usage, vm._samples, vm._usage_lock = {}, deque([(0.0, 0.0)]), threading.Lock()
     vm._stats = SimpleNamespace(cpu_times=lambda: SimpleNamespace(user=used, system=0.0),
                                 memory_info=lambda: SimpleNamespace(rss=5 << 20))
     monkeypatch.setattr(engine.time, "monotonic", lambda: now)

@@ -90,6 +90,7 @@ class VM:
         self.phone: Phone | None = None
         self.video: Video | None = None
         self.loaded = ""                # snapshot held in the engine's memory
+        self._loaded_file = 0           # when its file was written: another VM may replace it
         self.warp = self.paused = False
         self.launches = 0
         self.console = Console(self.rundir / LOG)
@@ -98,8 +99,11 @@ class VM:
         self._sticks = 0
         self._started = 0.0
         self._engine: Engine | None = None
+        self._gps: Gps | None = None
+        self._shell: Shell | None = None
         self._lock = threading.RLock()
-        self._power = threading.Lock()      # held while an engine starts or the VM is stopped for good
+        self._pausing = threading.Lock()
+        self._power = threading.RLock()     # held while an engine starts or the VM is stopped for good
         self._stopped = False
         self._saved_car: list = []
         self._baseline: dict | None = None      # files and EEPROM at the last snapshot
@@ -120,14 +124,16 @@ class VM:
 
     @property
     def alive(self) -> bool:
-        return self._engine is not None and self._engine.alive
+        engine = self._engine           # another thread may clear it
+        return engine is not None and engine.alive
 
     def _require(self) -> Engine:
         if self.state != "ready" or not self.alive:
             raise VMError(f"{self.name} is not running")
-        if self.paused:
-            self._engine.monitor("cont")
-            self.paused = self.car.quiet = False
+        with self._pausing:
+            if self.paused:
+                self._engine.monitor("cont")
+                self.paused = self.car.quiet = False
         return self._engine
 
     def _require_nothing_plugged(self) -> None:
@@ -139,13 +145,13 @@ class VM:
             raise VMError("unplug the phone first: cicvm phone unplug")
 
     def status(self) -> dict:
-        engine, phone = self._engine, self.phone
+        engine, phone, video = self._engine, self.phone, self.video
         if self.state == "ready" and engine and not engine.alive:
             self.state, self.error = "failed", engine.last_words() or "the engine stopped"
         status = {"name": self.name, "state": self.state, "error": self.error, "task": self.task,
                   "snapshot": self.loaded, "warp": self.warp, "paused": self.paused, "usb": self.stick,
                   "network": self.network, "phone": phone.status() if phone else None,
-                  "video": self.video.status() if self.video else None}
+                  "video": video.status() if video else None}
         if engine and engine.alive:
             status |= engine.usage()
             status["uptime"] = round(time.monotonic() - self._started)
@@ -215,13 +221,17 @@ class VM:
                 raise VMError(f"{self.name} was stopped")
             shutil.rmtree(self.rundir, ignore_errors=True)
             self.rundir.mkdir(parents=True, exist_ok=True)
+            self._gps = self._shell = None
             self.car = Car()
-            self._engine = Engine(self.paths, self.rundir, self.car.in_port, self.car.out_port,
-                                  steady, flash, disk_image)
+            try:
+                self._engine = Engine(self.paths, self.rundir, self.car.in_port, self.car.out_port,
+                                      steady, flash, disk_image)
+            except Exception:
+                self.car.close()
+                raise
             self.display = Display(self.rundir / FRAME)
             self._gps = Gps(self._engine.gps_port)
             self.video = Video(self._engine.video_port)
-            self._shell: Shell | None = None
         self.launches += 1
         self._started, self._sticks, self._adapters, self._phones = time.monotonic(), 0, 0, 0
         self.stick, self.network, self.loaded, self.warp, self.paused = None, None, "", False, False
@@ -248,6 +258,8 @@ class VM:
                 self._shell.run("true", SHELL_SILENCE)
             except CommandTimeout as e:
                 raise Wedged("the guest hung during its start-up") from e
+        if line is None:
+            raise Wedged(f"the start did not end in {SETTLE_TIMEOUT} s")
 
     def _open_shell(self) -> None:
         if self._shell:
@@ -299,10 +311,12 @@ class VM:
         size = self.paths.flash.stat().st_size
         for _ in range(FLASH_ATTEMPTS):
             monitor("stop")
-            monitor(f'pmemsave 0 {size} "{flash.as_posix()}"')
+            self._attach(f'pmemsave 0 {size} "{flash.as_posix()}"')
             with open(flash, "rb") as f:
                 if f.read(FLASH_HEADER) == header:
-                    monitor(f'pmemsave {DISK_ADDRESS:#x} {disk.SIZE_MB << 20} "{disk_image.as_posix()}"')
+                    self._attach(f'pmemsave {DISK_ADDRESS:#x} {disk.SIZE_MB << 20} "{disk_image.as_posix()}"')
+                    if (flash.stat().st_size, disk_image.stat().st_size) != (size, disk.SIZE_MB << 20):
+                        raise VMError("no room to copy the flash and the disk")
                     return self.eeprom_read(0, EEPROM_SIZE)
             monitor("cont")     # The chip was writing: it answers with its status.
             time.sleep(0.2)
@@ -317,25 +331,24 @@ class VM:
             self._shutdown()
 
     def _shutdown(self) -> None:
-        engine = self._engine
-        if engine is None:
-            return
-        engine.stop()
-        self._gps.close()
-        if self.video:
-            self.video.close()
-        self.car.close()
-        if self._shell:
-            self._shell.close()
-        if self.phone:
-            self.phone.close()
-        self._engine, self.stick, self.network, self.phone, self.video, self.loaded = None, None, None, None, None, ""
+        with self._power:
+            if self._engine is None:
+                return
+            self._engine.stop()
+            self.car.close()
+            for part in (self._gps, self.video, self._shell, self.phone):
+                if part:
+                    part.close()
+            self._engine = self.stick = self.network = self.phone = self.video = None
+            self.loaded = ""
 
     def pause(self) -> None:
         """Freeze the guest and its clock. The next operation resumes it."""
         with self.reserve("pause"):
-            self._require().monitor("stop")
-            self.paused = self.car.quiet = True
+            engine = self._require()
+            with self._pausing:
+                engine.monitor("stop")
+                self.paused = self.car.quiet = True
 
     def resume(self) -> None:
         self._require()
@@ -375,6 +388,12 @@ class VM:
         self._require()
         self.car.message(block, instance, function, data)
 
+    def traffic(self, start: int | None = None) -> tuple[list, int]:
+        """What the CIC and the car have told each other. A paused VM stays paused."""
+        if not self.alive:
+            raise VMError(f"{self.name} is not running")
+        return self.car.traffic(start)
+
     # ---- snapshots
 
     def snapshots(self) -> dict[str, dict]:
@@ -394,7 +413,7 @@ class VM:
         with self.reserve(f"snapshot {name}"):
             self._require()
             self._require_nothing_plugged()
-            if name == READY_SNAPSHOT:
+            if name.lower() == READY_SNAPSHOT:      # one file for Windows
                 raise VMError(f"{name} is the state every VM starts from: choose another name")
             target = self._snapshot_file(name)
             previous, self._baseline = self._baseline, self._storage()
@@ -413,23 +432,26 @@ class VM:
         monitor.checked("cic_snap save")
         self._saved_car = self.car.state
         monitor.checked(f"cic_snap write {partial.as_posix()}")
-        beside = json.dumps({"car": self._saved_car, "storage": self._baseline})
+        beside = partial.with_suffix(".json.tmp")
+        beside.write_text(json.dumps({"car": self._saved_car, "storage": self._baseline}))
         with SNAPSHOT_FILES:
             partial.replace(target)
-            target.with_suffix(".json").write_text(beside)
+            beside.replace(target.with_suffix(".json"))
+            self._loaded_file = target.stat().st_mtime_ns
         self.loaded = target.stem
 
     def restore(self, name: str) -> None:
         with self.reserve(f"restore {name}"):
             self._require()
             self._require_nothing_plugged()
-            if name == self.loaded:
+            file = self._snapshot_file(name)
+            if name == self.loaded and file.is_file() and file.stat().st_mtime_ns == self._loaded_file:
                 self._engine.monitor.checked("cic_snap load")
                 self.car.state = self._saved_car
                 self.video.cut()
                 self._shell.drain()
             else:
-                self._read_snapshot(self._snapshot_file(name))
+                self._read_snapshot(file)
 
     def _read_snapshot(self, file: Path) -> None:
         if not file.is_file():
@@ -442,11 +464,13 @@ class VM:
         with SNAPSHOT_FILES:
             try:
                 beside = json.loads(file.with_suffix(".json").read_text())
-            except (OSError, ValueError) as e:
+                saved_car = beside["car"]
+            except (OSError, ValueError, KeyError) as e:
                 raise VMError(f"the snapshot {file.stem} is damaged: {e}") from e
             self.loaded = ""
             self._engine.monitor.checked(f"cic_snap read {file.as_posix()}")
-        self._saved_car, self._baseline = beside["car"], beside.get("storage")
+            self._loaded_file = file.stat().st_mtime_ns
+        self._saved_car, self._baseline = saved_car, beside.get("storage")
         self.car.state = self._saved_car
         self.video.cut()
 
@@ -478,8 +502,9 @@ class VM:
 
     @staticmethod
     def _remove_snapshot(file: Path) -> None:
-        file.unlink(missing_ok=True)
-        file.with_suffix(".json").unlink(missing_ok=True)
+        with SNAPSHOT_FILES:
+            file.unlink(missing_ok=True)
+            file.with_suffix(".json").unlink(missing_ok=True)
 
     # ---- USB
 
@@ -656,11 +681,11 @@ class VM:
                 interface = new.pop()
                 self._sh(f"ifconfig {interface} {GUEST_IP} netmask 255.255.255.0 up")
                 self._start_servers({guest for _, guest in ports})
+                forwards = re.findall(rf"HOST_FORWARD\]\s+\S+\s+127\.0\.0\.1\s+(\d+)\s+{re.escape(GUEST_IP)}\s+(\d+)",
+                                      self._engine.monitor("info usernet"))
             except Exception:
                 self._detach_network()
                 raise
-            forwards = re.findall(rf"HOST_FORWARD\]\s+\S+\s+127\.0\.0\.1\s+(\d+)\s+{re.escape(GUEST_IP)}\s+(\d+)",
-                                  self._engine.monitor("info usernet"))
             self.network = {"interface": interface, "address": GUEST_IP,
                             "ports": {int(guest): int(host) for host, guest in sorted(forwards)}}
             return self.network
@@ -760,7 +785,10 @@ class VM:
 
     def _read_eeprom(self, address: int, length: int) -> bytes:
         reply = self._engine.monitor.checked(f"cic_e2p get {address:#x} {length}")
-        return bytes.fromhex(reply.rsplit(" ", 1)[1])
+        data = bytes.fromhex(reply.rsplit(" ", 1)[1])
+        if len(data) != length:
+            raise VMError(f"the engine gave {len(data)} EEPROM bytes instead of {length}")
+        return data
 
     def eeprom_write(self, address: int, data: bytes) -> None:
         """Set the emulated chip directly, without the guest."""

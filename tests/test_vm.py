@@ -1,0 +1,206 @@
+from pathlib import Path
+from unittest.mock import Mock, call
+
+import pytest
+
+from cicvm import vm as vm_module
+from cicvm.guest import CommandTimeout
+from cicvm.paths import Paths
+from cicvm.vm import EEPROM_SIZE, MONITOR_CHUNK, VMError
+
+
+@pytest.fixture
+def running(app, monkeypatch):
+    monkeypatch.setattr(Paths, "snapshots", lambda self: self.home / "snapshots")
+    machine = app.state.fleet.get("a", create=True)
+    machine.state = "ready"
+    machine._engine = Mock(alive=True)
+    machine._engine.monitor.return_value = ""
+    machine._engine.usage.return_value = {}
+    machine._shell = Mock()
+    machine._gps = Mock()
+    machine.car = Mock()
+    machine.car.state = [1, 2]
+    machine.video = Mock()
+    machine.video.status.return_value = {}
+    machine._adapters = 0
+    return machine
+
+
+def test_failed_snapshot_overwrite_preserves_previous_pair(running, monkeypatch):
+    target = running._snapshot_file("clean")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    metadata = target.with_suffix(".json")
+    target.write_bytes(b"old engine state")
+    metadata.write_text('{"car": [9]}')
+    running._storage = Mock(return_value={"files": {}, "eeprom": "00"})
+
+    def monitor(command):
+        if command.startswith("cic_snap write "):
+            Path(command.removeprefix("cic_snap write ")).write_bytes(b"new engine state")
+
+    running._engine.monitor.checked.side_effect = monitor
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", Mock(side_effect=OSError("disk full")))
+        with pytest.raises(OSError, match="disk full"):
+            running.save("clean")
+
+    assert target.read_bytes() == b"old engine state"
+    assert metadata.read_text() == '{"car": [9]}'
+
+
+def test_damaged_snapshot_is_rejected_before_engine_load(running):
+    target = running._snapshot_file("broken")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"snapshot")
+    target.with_suffix(".json").write_text('{"storage": {}}')
+    running.loaded = "clean"
+    running._baseline = {"files": {}, "eeprom": "aa"}
+
+    with pytest.raises(VMError, match="damaged"):
+        running.restore("broken")
+
+    running._engine.monitor.checked.assert_not_called()
+    assert running.loaded == "clean"
+    assert running.car.state == [1, 2]
+    assert running._baseline == {"files": {}, "eeprom": "aa"}
+
+
+def test_failed_save_keeps_previous_changes_baseline(running):
+    previous = {"files": {}, "eeprom": "00"}
+    running._baseline = previous
+    running.loaded = "old"
+    running._storage = Mock(return_value={"files": {}, "eeprom": "ff"})
+    running._engine.monitor.checked.side_effect = [
+        "",
+        OSError("snapshot write failed"),
+    ]
+
+    with pytest.raises(OSError, match="snapshot write failed"):
+        running.save("new")
+
+    assert running._baseline == previous
+    assert running.loaded == ""
+    assert running.task == ""
+    assert running.changes()["eeprom"]
+
+
+def test_reboot_preserves_storage_and_trip_and_removes_snapshot(running):
+    trip = {"speed": 42.0, "range": 180.0}
+    eeprom = bytes(range(256)) * (EEPROM_SIZE // 256)
+    running.car.drive.return_value._asdict.return_value = trip
+    folder = running.paths.home / "run"
+    flash, disk = folder / "a.flash", folder / "a.disk"
+    snapshot = folder / "a.snap"
+    new_car = Mock()
+
+    def copy_storage(flash_path, disk_path):
+        flash_path.write_bytes(b"flash contents")
+        disk_path.write_bytes(b"disk contents")
+        return eeprom
+
+    def boot(disk_path, flash_path, chip):
+        assert disk_path.read_bytes() == b"disk contents"
+        assert flash_path.read_bytes() == b"flash contents"
+        assert chip == eeprom
+        assert running.state == "starting"
+
+    def write_snapshot(path):
+        path.write_bytes(b"temporary snapshot")
+        path.with_suffix(".json").write_text("{}")
+
+    def launch():
+        running.car = new_car
+        running._engine = Mock(alive=True)
+
+    def read_snapshot(path):
+        assert path.read_bytes() == b"temporary snapshot"
+        running.loaded = path.stem
+
+    running._copy_storage = Mock(side_effect=copy_storage)
+    running._boot = Mock(side_effect=boot)
+    running._write_snapshot = Mock(side_effect=write_snapshot)
+    running._launch = Mock(side_effect=launch)
+    running._read_snapshot = Mock(side_effect=read_snapshot)
+
+    running.reboot()
+
+    running._copy_storage.assert_called_once_with(flash, disk)
+    running._boot.assert_called_once_with(disk, flash, eeprom)
+    running._read_snapshot.assert_called_once_with(snapshot)
+    new_car.drive.assert_called_once_with(**trip)
+    assert (running.state, running.loaded) == ("ready", "")
+    assert not any(p.exists() for p in (flash, disk, snapshot, snapshot.with_suffix(".json")))
+
+
+def test_eeprom_chunking_at_end_of_chip_and_no_partial_overflow(running):
+    data = bytes(i % 251 for i in range(MONITOR_CHUNK + 3))
+    address = EEPROM_SIZE - len(data)
+    checked = running._engine.monitor.checked
+
+    running.eeprom_write(address, data)
+
+    assert checked.call_args_list == [
+        call(f"cic_e2p set {address:#x} {data[:MONITOR_CHUNK].hex()}"),
+        call(f"cic_e2p set {address + MONITOR_CHUNK:#x} {data[MONITOR_CHUNK:].hex()}"),
+    ]
+
+    checked.reset_mock()
+    with pytest.raises(VMError, match="outside"):
+        running.eeprom_write(address + 1, data)
+    checked.assert_not_called()
+
+
+def test_failed_usb_mount_ejects_device_and_allows_retry(running, tmp_path, monkeypatch):
+    image = tmp_path / "stick.img"
+    image.write_bytes(b"image")
+    monkeypatch.setattr(vm_module.time, "sleep", lambda _: None)
+    running._paths = Mock(return_value=set())
+    running._new_path = Mock(side_effect=[VMError("mount failed"), "/mnt/umass0"])
+
+    with pytest.raises(VMError, match="mount failed"):
+        running.plug(image)
+
+    assert running.stick is None
+    assert running._engine.monitor.call_args_list[-2:] == [
+        call("device_del stick1"),
+        call("drive_del stick1-image"),
+    ]
+    assert running.plug(image) == "/mnt/umass0"
+    assert running._stick == "stick2"
+
+
+def test_network_info_failure_detaches_adapter(running, monkeypatch):
+    monkeypatch.setattr(vm_module.time, "sleep", lambda _: None)
+    running._interfaces = Mock(side_effect=[set(), {"en0"}])
+    running._shell.run.return_value = ("", 0)
+
+    def monitor(command):
+        if command == "info usernet":
+            raise OSError("monitor unavailable")
+        return ""
+
+    running._engine.monitor.side_effect = monitor
+    with pytest.raises(OSError, match="monitor unavailable"):
+        running.connect([(0, 8080)])
+
+    assert running.network is None
+    assert running._engine.monitor.call_args_list[-2:] == [
+        call("device_del nic1"),
+        call("netdev_del net1"),
+    ]
+
+
+def test_command_timeout_returns_partial_output_and_failed_activity(running, http):
+    timeout = CommandTimeout("slow", "first line\n", 0.1)
+    running._shell.run.side_effect = timeout
+
+    reply = http.post("/api/vms/a/run", json={"command": "slow", "timeout": 2})
+
+    assert reply.status_code == 504
+    assert reply.json() == {"error": str(timeout), "output": "first line\n"}
+    running._shell.run.assert_called_once_with("slow", 2)
+    event, = http.get("/api/activity").json()
+    assert event["state"] == "failed"
+    assert event["command"] == "cicvm -n a sh slow"
+    assert running.task == ""

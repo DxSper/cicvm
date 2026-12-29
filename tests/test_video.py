@@ -1,6 +1,7 @@
 import queue
 import socket
 import struct
+import threading
 import time
 from fractions import Fraction
 
@@ -161,3 +162,29 @@ def test_units_that_are_not_pictures_do_not_stop_the_decoder():
         if unit[0] & 31 in (1, 5):
             assert struct.unpack(">II", shown.get(timeout=5)[:8]) == (64, 48)
     decoder.close()
+
+
+def test_closing_a_viewer_wakes_who_waits_for_it(played):
+    viewer = played[0].watch()
+    waiting = threading.Thread(target=viewer.next)
+    waiting.start()
+    viewer.close()
+    waiting.join(5)
+    assert not waiting.is_alive()
+
+
+def test_a_viewer_who_reads_too_slowly_is_let_go(played, monkeypatch):
+    monkeypatch.setattr(video_module, "VIEWER_UNITS", 4)
+    video, engine = played
+    viewer = video.watch()
+    engine.sendall(b"".join(map(packet, (SPS, PPS, KEY, *[PICTURE] * 9))))
+    pictures(video, 10)
+    assert len(read(viewer)) == 4
+    assert viewer.closed and not video._viewers
+
+
+def test_a_unit_cut_in_the_middle_is_dropped(played):
+    video, engine = played
+    engine.sendall(packet(SPS) + packet(PPS) + packet(KEY[:3], FIRST) + bytes(4) + packet(KEY[3:], LAST) + packet(KEY))
+    pictures(video, 1)
+    assert read(video.watch()) == [SPS, PPS, KEY]

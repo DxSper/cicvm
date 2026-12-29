@@ -27,3 +27,4 @@ def test_eeprom_ranges():
     after = bytearray(256)
     after[3] = after[9] = after[100] = 1
     assert storage.ranges(bytes(256), bytes(after)) == [(3, 9), (100, 100)]
+    assert storage.ranges(b"\1", b"\1\2") == [(1, 1)]
