@@ -98,6 +98,19 @@ def test_the_clock_has_the_layout_of_the_cluster():
     assert clock(datetime(2026, 12, 28, 22, 33, 16)) == bytes.fromhex("0000 05 162110 1c0f0c 07ea")
 
 
+@pytest.mark.parametrize(("index", "bad"), [(0, 65536), (1, -1), (2, 256), (3, 1), (4, [1]),
+                                            (5, float("nan")), (6, [[5, 0, 544, "not hex"]])])
+def test_damaged_snapshot_never_half_updates_the_car(cic, index, bad):
+    car, _, _ = cic
+    before = car.state
+    state = car.state
+    state[0] += 1
+    state[index] = bad
+    with pytest.raises(ValueError):
+        car.state = state
+    assert car.state == before
+
+
 def test_drive_sends_what_changed_and_keeps_it(cic):
     car, received, send = cic
     assert car.drive(speed=50.5).speed == 50.5

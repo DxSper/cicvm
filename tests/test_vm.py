@@ -1,3 +1,7 @@
+import json
+import os
+import shutil
+import struct
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -23,7 +27,7 @@ def running(app, monkeypatch):
     machine._shell = Mock()
     machine._gps = Mock()
     machine.car = Mock()
-    machine.car.state = [1, 2]
+    machine.car.state = [4096, 2, 72, True, [0, 500, 7.5, 50], 0, [[5, 0, 544, "00"]]]
     machine.video = Mock()
     machine.video.status.return_value = {}
     machine._adapters = 0
@@ -121,13 +125,15 @@ def test_snapshot_replace_failure_never_mixes_generations(running, monkeypatch, 
     assert set(target.parent.iterdir()) == {target, metadata}
 
 
-@pytest.mark.parametrize("bad", ['{"storage": {}}', 'null', '{"car": [9], "mtime_ns": 1}'])
+@pytest.mark.parametrize("bad", ['{"storage": {}}', 'null', '{"car": [9], "mtime_ns": 1}', '{"car": [9]}'])
 def test_damaged_snapshot_is_rejected_before_engine_load(running, bad):
+    running._open_shell = Mock()
     target = running._snapshot_file("broken")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(b"snapshot")
     target.with_suffix(".json").write_text(bad)
     running.loaded = "clean"
+    car = running.car.state
     running._baseline = {"files": {}, "eeprom": "aa"}
 
     with pytest.raises(VMError, match="damaged"):
@@ -135,8 +141,119 @@ def test_damaged_snapshot_is_rejected_before_engine_load(running, bad):
 
     running._engine.monitor.checked.assert_not_called()
     assert running.loaded == "clean"
-    assert running.car.state == [1, 2]
+    assert running.car.state == car
     assert running._baseline == {"files": {}, "eeprom": "aa"}
+
+
+@pytest.fixture
+def saved(running):
+    running._storage = Mock(return_value={"files": {}, "eeprom": bytes(EEPROM_SIZE).hex()})
+
+    def monitor(command):
+        if command.startswith("cic_snap write "):
+            payload = struct.pack("<8sQI64sIII", b"CICSNAP2", 0, 1, b"ram", 1, 1, 1) + bytes(4096)
+            Path(command.removeprefix("cic_snap write ")).write_bytes(payload)
+
+    running._engine.monitor.checked.side_effect = monitor
+    running._open_shell = Mock()
+    running.save("original")
+    running._engine.monitor.checked.reset_mock()
+    return running._snapshot_file("original")
+
+
+def test_snapshot_survives_copy_without_timestamps(saved, running):
+    copy = running._snapshot_file("copied")
+    for suffix in (".snap", ".json"):
+        shutil.copyfile(saved.with_suffix(suffix), copy.with_suffix(suffix))
+    os.utime(copy, (100, 100))
+    running.restore("copied")
+    assert running.loaded == "copied"
+    running._engine.monitor.checked.assert_called_once_with(f"cic_snap read {copy.as_posix()}")
+
+
+@pytest.mark.parametrize("change", ["car", "storage", "payload", "cut"])
+def test_snapshot_damage_detected_before_loading_even_with_matching_date(saved, running, change):
+    stamp = saved.stat().st_mtime_ns
+    metadata = saved.with_suffix(".json")
+    if change in ("car", "storage"):
+        state = json.loads(metadata.read_text())
+        if change == "car":
+            state["car"][0] += 1
+        else:
+            state["storage"]["files"]["/tmp/x"] = "changed"
+        metadata.write_text(json.dumps(state))
+    else:
+        data = saved.read_bytes()
+        saved.write_bytes(data[:-1] + (b"x" if change == "payload" else b""))
+        os.utime(saved, ns=(stamp, stamp))
+    running.loaded = "other"
+    with pytest.raises(VMError, match="damaged"):
+        running.restore("original")
+    running._engine.monitor.checked.assert_not_called()
+    assert running.loaded == "other"
+
+
+def test_in_memory_restore_rechecks_replaced_metadata(saved, running):
+    saved.with_suffix(".json").write_text("null")
+    with pytest.raises(VMError, match="damaged"):
+        running.restore("original")
+    running._engine.monitor.checked.assert_not_called()
+
+
+def test_snapshot_left_between_metadata_and_payload_replacement(saved, running):
+    metadata = saved.with_suffix(".json")
+    metadata.replace(saved.with_suffix(".json.bak"))
+    running.loaded = ""
+    assert running.verify_snapshot("original")["backup"]
+    running.restore("original")
+    assert running.loaded == "original"
+    running.delete_snapshot("original")
+    assert not list(saved.parent.iterdir())
+
+
+def test_second_failed_overwrite_keeps_the_only_matching_backup(saved, running, monkeypatch):
+    metadata = saved.with_suffix(".json")
+    previous = metadata.read_bytes()
+    metadata.replace(saved.with_suffix(".json.bak"))
+    metadata.write_text("null")
+    replace = Path.replace
+
+    def fail_publish(src, dest):
+        if dest == saved:
+            raise PermissionError("locked file")
+        return replace(src, dest)
+
+    monkeypatch.setattr(Path, "replace", fail_publish)
+    with pytest.raises(PermissionError, match="locked file"):
+        running.save("original")
+    assert metadata.read_bytes() == previous
+    assert not running.verify_snapshot("original")["backup"]
+
+
+def test_verify_checks_metadata_and_payload_without_touching_the_vm(saved, running, http):
+    running.paused = True
+    route = "/api/vms/a/snapshots/original/verify"
+    result = http.get(route)
+    assert result.status_code == 200
+    assert result.json()["sha256"] == json.loads(saved.with_suffix(".json").read_text())["sha256"]
+    saved.write_bytes(saved.read_bytes()[:-1])
+    damaged = http.get(route)
+    assert damaged.status_code == 409
+    assert "checksum" in damaged.json()["error"]
+    assert running.paused
+    running._engine.monitor.assert_not_called()
+    running._engine.monitor.checked.assert_not_called()
+
+
+def test_legacy_snapshot_without_checksum_still_checks_file_length(saved, running):
+    metadata = saved.with_suffix(".json")
+    state = json.loads(metadata.read_text())
+    del state["sha256"], state["mtime_ns"]
+    metadata.write_text(json.dumps(state))
+    assert running.verify_snapshot("original")["sha256"] is None
+    saved.write_bytes(saved.read_bytes()[:-1])
+    with pytest.raises(VMError, match="wrong snapshot size"):
+        running.verify_snapshot("original")
 
 
 def test_failed_save_keeps_previous_changes_baseline(running):

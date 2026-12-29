@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -88,4 +90,17 @@ class Paths:
     def stale_snapshots(self) -> list[Path]:
         """Snapshots of another engine, firmware or car: nothing can load them."""
         current = self.snapshots()
-        return [f for f in current.parent.glob("*/*") if f.is_file() and f.parent != current]
+        old = []
+        for folder in current.parent.glob("*"):
+            if folder == current or not re.fullmatch(r"[a-f0-9]{12}", folder.name):
+                continue
+            attributes = getattr(folder.lstat(), "st_file_attributes", 0)
+            if folder.is_symlink() or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                continue
+            for file in folder.glob("*.snap"):
+                if file.is_file() and not file.is_symlink():
+                    old.append(file)
+                    for sidecar in (file.with_suffix(".json"), file.with_suffix(".json.bak")):
+                        if sidecar.is_file() and not sidecar.is_symlink():
+                            old.append(sidecar)
+        return old

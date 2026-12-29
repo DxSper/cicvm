@@ -66,3 +66,22 @@ def test_only_snapshots_of_other_engines_are_pruned(paths, monkeypatch, capsys):
     assert capsys.readouterr().out == "0 MB freed\n"
     assert not old.exists()
     assert (current / "ready.snap").is_file()
+
+
+def test_prune_preserves_unrelated_files_and_personal_backups(paths, monkeypatch):
+    monkeypatch.setattr(Paths, "locate", lambda: paths)
+    for file in (paths.engine, paths.ifs, paths.flash):
+        file.parent.mkdir(exist_ok=True)
+        file.write_bytes(b"one")
+    paths.engine.with_name(ENGINE_STAMP).write_text(__version__)
+    old = paths.snapshots()
+    old.mkdir(parents=True)
+    paths.engine.write_bytes(b"two")
+    personal = old.parent / "backups"
+    personal.mkdir()
+    for name in ("ready.snap", "ready.json", "ready.json.bak", "notes.txt", "other.json"):
+        (old / name).touch()
+    (personal / "ready.snap").touch()
+    cli.snap_prune(None, SimpleNamespace(json=False))
+    assert sorted(p.name for p in old.iterdir()) == ["notes.txt", "other.json"]
+    assert (personal / "ready.snap").exists()

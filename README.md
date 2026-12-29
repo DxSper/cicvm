@@ -75,7 +75,7 @@ The first `up` boots the CIC, which takes one to three minutes. If several VMs s
 | `usb` | plug, unplug, list and get files |
 | `net` | network adapter: plug, open ports, unplug |
 | `phone` | simulated Android phone, for Android Auto |
-| `snap` | save, load, list, remove, prune |
+| `snap` | save, load, verify, list, remove, prune |
 | `eeprom` | read, write, save, load, faults, trace |
 | `warp` `stats` | idle time skip, engine counters |
 | `doctor` `test` | installation check, and a full trial: USB install, copies, network, reboot, restore |
@@ -89,6 +89,7 @@ The first `up` boots the CIC, which takes one to three minutes. If several VMs s
 
 - The display takes the mouse wheel, Page Up and Page Down to turn, the arrow keys, Enter, Escape, `M` for the menu and `O` for options. The knob on the right does the same.
 - Log, Terminal, Activity and Video open from the bar under the display. Network, Android phone, Snapshots and Engine unfold on the right.
+- Open Snapshots and choose Verify to check a backup without loading it. This also works while the VM is off.
 - CPU is the average over the last minute. 100% is one processor core. An idle CIC still takes about a third of one: pause a VM you do not use, and it resumes at the next command.
 
 ![What an agent did on a VM](docs/images/activity.png)

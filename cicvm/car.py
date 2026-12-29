@@ -7,6 +7,7 @@ it has, and its programs subscribe to them. Messages travel on `/dev/ipc/ioc/ch4
 from __future__ import annotations
 
 import contextlib
+import math
 import socket
 import struct
 import threading
@@ -143,11 +144,34 @@ class Car:
 
     @state.setter
     def state(self, value: list) -> None:
+        position, count, sent, joined, trip, ahead, present = self.decode_state(value)
         with self._lock:
-            self._position, self._count, self._sent, self._joined, trip, self._ahead, present = value
-            self._trip = Trip(*trip)
-            self._present = {tuple(key): bytes.fromhex(data) for *key, data in present}
+            self._position, self._count, self._sent, self._joined = position, count, sent, joined
+            self._trip, self._ahead, self._present = trip, ahead, present
             self._minute = None
+
+    @staticmethod
+    def decode_state(value: list) -> tuple:
+        """Check the complete car state before changing the car or the engine."""
+        position, count, sent, joined, trip, ahead, present = value
+        if not isinstance(joined, bool) or not isinstance(present, list) or not math.isfinite(ahead):
+            raise ValueError("invalid car state")
+        try:
+            struct.pack(">HBB", position, count, sent)
+            if len(trip) != len(Trip._fields) or not all(math.isfinite(v) for v in trip):
+                raise ValueError("invalid trip")
+            trip = Trip(*trip)
+            trip.messages()
+            values = {}
+            for block, instance, function, data in present:
+                struct.pack(">BBH", block, instance, function)
+                message = bytes.fromhex(data)
+                if len(message) > MAX_DATA or function > 0xFFF:
+                    raise ValueError("invalid MOST message")
+                values[block, instance, function] = message
+        except struct.error as e:
+            raise ValueError("invalid car state") from e
+        return position, count, sent, joined, trip, ahead, values
 
     def wait_for_hmi(self, timeout: float) -> bool:
         """True once the HMI has found the iDrive knob on the network and configured it."""

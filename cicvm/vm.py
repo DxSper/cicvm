@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import re
 import shlex
 import shutil
+import struct
 import tarfile
 import tempfile
 import threading
 import time
 from pathlib import Path, PurePosixPath
 
-from . import disk, fat, storage
+from . import disk, fat, snapshot, storage
 from .car import Car
 from .console import READY, SETTLED, Console
 from .display import Display
@@ -94,7 +94,7 @@ class VM:
         self.phone: Phone | None = None
         self.video: Video | None = None
         self.loaded = ""                # snapshot held in the engine's memory
-        self._loaded_file = 0           # when its file was written: another VM may replace it
+        self._loaded_file: tuple | None = None     # another VM may replace either file
         self.warp = self.paused = False
         self.launches = 0
         self.console = Console(self.rundir / LOG)
@@ -418,7 +418,7 @@ class VM:
         return found
 
     def _snapshot_file(self, name: str) -> Path:
-        if not SNAPSHOT_NAME.fullmatch(name):
+        if not SNAPSHOT_NAME.fullmatch(name) or RESERVED.fullmatch(name):
             raise VMError(f"not a valid snapshot name: {name}")
         return self.paths.snapshots() / f"{name}.snap"
 
@@ -448,10 +448,8 @@ class VM:
         beside = partial.with_suffix(".json.tmp")
         try:
             monitor.checked(f"cic_snap write {partial.as_posix()}")
-            stamp = partial.stat().st_mtime_ns
-            beside.write_text(json.dumps({"car": self._saved_car, "storage": self._baseline, "mtime_ns": stamp}))
-            self._publish_snapshot(partial, beside, target)
-            self._loaded_file = stamp
+            snapshot.write(partial, beside, self._saved_car, self._baseline)
+            self._loaded_file = self._publish_snapshot(partial, beside, target)
         finally:
             for file in (partial, beside):
                 with contextlib.suppress(OSError):
@@ -459,11 +457,16 @@ class VM:
         self.loaded = target.stem
 
     @staticmethod
-    def _publish_snapshot(partial: Path, beside: Path, target: Path) -> None:
+    def _publish_snapshot(partial: Path, beside: Path, target: Path) -> tuple | None:
         """Replace the large file last. Only the small metadata file needs a backup."""
         metadata = target.with_suffix(".json")
         backup = metadata.with_suffix(".json.bak")
         with SNAPSHOT_FILES:
+            if backup.is_file() and target.is_file():
+                # Do not overwrite the only valid metadata left by an interrupted save.
+                _, recovered = VM._metadata(target)
+                if recovered:
+                    backup.replace(metadata)
             previous = metadata.exists()
             if previous:
                 metadata.replace(backup)
@@ -479,6 +482,7 @@ class VM:
             if previous:
                 with contextlib.suppress(OSError):
                     backup.unlink()
+            return snapshot.identity(target)
 
     def restore(self, name: str) -> None:
         with self.reserve(f"restore {name}"):
@@ -486,7 +490,7 @@ class VM:
             self._require_nothing_plugged()
             file = self._snapshot_file(name)
             with SNAPSHOT_FILES.shared():
-                if name == self.loaded and file.is_file() and file.stat().st_mtime_ns == self._loaded_file:
+                if name == self.loaded and self._loaded_file and snapshot.identity(file) == self._loaded_file:
                     self._engine.monitor.checked("cic_snap load")
                     self.car.state = self._saved_car
                     self.video.cut()
@@ -495,8 +499,6 @@ class VM:
             self._read_snapshot(file)
 
     def _read_snapshot(self, file: Path) -> None:
-        if not file.is_file():
-            raise VMError(f"no snapshot named {file.stem}")
         self._load_file(file)
         try:
             self._open_shell()
@@ -506,20 +508,29 @@ class VM:
             raise
         self.loaded = file.stem
 
+    @staticmethod
+    def _metadata(file: Path) -> tuple[dict, bool]:
+        if not file.is_file():
+            raise VMError(f"no snapshot named {file.stem}")
+        try:
+            return snapshot.read(file)
+        except (OSError, ValueError, KeyError, TypeError, OverflowError, struct.error) as e:
+            raise VMError(f"the snapshot {file.stem} is damaged: {e}") from e
+
+    def verify_snapshot(self, name: str) -> dict:
+        """Check a snapshot without starting, pausing or restoring a VM."""
+        file = self._snapshot_file(name)
+        with SNAPSHOT_FILES.shared():
+            state, backup = self._metadata(file)
+            return {"name": name, "size": file.stat().st_size, "sha256": state.get("sha256"), "backup": backup}
+
     def _load_file(self, file: Path) -> None:
         with SNAPSHOT_FILES.shared():
-            try:
-                beside = json.loads(file.with_suffix(".json").read_text())
-                saved_car = beside["car"]
-                stamp = file.stat().st_mtime_ns
-                if beside.get("mtime_ns", stamp) != stamp:
-                    raise ValueError("the engine state and metadata are from different saves")
-            except (OSError, ValueError, KeyError, TypeError) as e:
-                raise VMError(f"the snapshot {file.stem} is damaged: {e}") from e
+            beside, backup = self._metadata(file)
             self.loaded = ""
             self._engine.monitor.checked(f"cic_snap read {file.as_posix()}")
-            self._loaded_file = stamp
-        self._saved_car, self._baseline = saved_car, beside.get("storage")
+            self._loaded_file = None if backup else snapshot.identity(file)
+        self._saved_car, self._baseline = beside["car"], beside.get("storage")
         self.car.state = self._saved_car
         self.video.cut()
 
@@ -554,6 +565,7 @@ class VM:
         with SNAPSHOT_FILES:
             file.unlink(missing_ok=True)
             file.with_suffix(".json").unlink(missing_ok=True)
+            file.with_suffix(".json.bak").unlink(missing_ok=True)
 
     # ---- USB
 

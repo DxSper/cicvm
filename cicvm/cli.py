@@ -569,6 +569,13 @@ def snap_save(vm: Client, args) -> None:
     vm.save(args.snapshot)
 
 
+def snap_verify(vm: Client, args) -> None:
+    result = vm.verify_snapshot(args.snapshot)
+    check = "checksum verified" if result["sha256"] else "layout checked (older snapshot without a checksum)"
+    recovery = " using backup metadata" if result["backup"] else ""
+    emit(args, result, f"{args.snapshot} {check}{recovery}")
+
+
 def snap_load(vm: Client, args) -> None:
     ms = vm.restore(args.snapshot)
     emit(args, {"ms": ms}, f"{args.snapshot} restored in {ms} ms")
@@ -586,7 +593,8 @@ def snap_prune(vm: Client, args) -> None:
     for file in old:
         file.unlink()
     for folder in {file.parent for file in old}:
-        folder.rmdir()
+        if not any(folder.iterdir()):
+            folder.rmdir()
     emit(args, {"freed_mb": freed}, f"{freed} MB freed")
 
 
@@ -751,6 +759,7 @@ def parser() -> argparse.ArgumentParser:
     snap = nested("snap", "snapshots of a running VM")
     add(snap, "ls", snap_ls, "list snapshots")
     for name, action, summary in (("save", snap_save, "take a snapshot"), ("load", snap_load, "go back to a snapshot"),
+                                  ("verify", snap_verify, "check both files without loading a snapshot"),
                                   ("rm", snap_rm, "delete a snapshot")):
         add(snap, name, action, summary).add_argument("snapshot", metavar="NAME")
 

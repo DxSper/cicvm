@@ -92,6 +92,14 @@ def test_install_unplugs_the_stick_of_a_failed_script(vm, tmp_path, monkeypatch,
     assert capsys.readouterr().out == "no space\n+ /a\n"
 
 
+def test_verify_explains_the_legacy_check(vm, monkeypatch, capsys):
+    monkeypatch.setattr(Client, "verify_snapshot", lambda self, name: {"name": name, "sha256": None, "backup": True})
+    assert cli.main(["snap", "verify", "old"]) == 0
+    result = capsys.readouterr().out
+    assert "without a checksum" in result and "backup metadata" in result
+    assert not vm.calls
+
+
 def test_an_eeprom_file_must_be_whole(vm, tmp_path, monkeypatch):
     monkeypatch.setattr(Client, "eeprom_write", lambda self, address, data: vm.calls.append((address, len(data))))
     chip = tmp_path / "chip.bin"

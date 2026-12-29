@@ -385,6 +385,11 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
     def snapshots(name: str) -> dict:
         return fleet.get(name, create=True).snapshots()
 
+    @app.get("/api/vms/{name}/snapshots/{snapshot}/verify", tags=["snapshots"])
+    def verify_snapshot(name: str, snapshot: str) -> dict:
+        """Check both files. Older snapshots have no checksum and get a layout check only."""
+        return fleet.get(name, create=True).verify_snapshot(snapshot)
+
     @app.post("/api/vms/{name}/snapshots", tags=["snapshots"])
     def save(name: str, body: SnapshotName, agent: Agent = "") -> dict:
         with do(name, agent, f"snap save {body.name}"):

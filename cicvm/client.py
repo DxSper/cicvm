@@ -224,6 +224,10 @@ class Client:
     def snapshots(self) -> dict:
         return self._vm("GET", "/snapshots")
 
+    def verify_snapshot(self, name: str) -> dict:
+        """Check both files without loading the snapshot."""
+        return self._vm("GET", f"/snapshots/{quote(name, safe='')}/verify")
+
     def save(self, name: str) -> None:
         self._vm("POST", "/snapshots", {"name": name})
 

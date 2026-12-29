@@ -99,6 +99,9 @@ function render() {
   for (const id of ["#pause", "#reboot", "#shot"]) $(id).hidden = !ready;
   for (const control of document.querySelectorAll("aside button, aside input, #prompt input")) control.disabled = !ready;
   for (const button of document.querySelectorAll("#pause, #reboot, aside form button, .plugged button")) button.disabled = !ready || busy;
+  for (const button of document.querySelectorAll("#snapshots button")) {
+    button.disabled = busy || (button.className !== "verify" && !ready) || button.closest("li").ariaBusy === "true";
+  }
 
   if (!ready) {
     pending.length = 0;
@@ -414,16 +417,43 @@ $("#save").onsubmit = async event => {
 };
 
 let listing = 0;
+$("#snapshots-fold").addEventListener("toggle", event => event.target.open && loadSnapshots());
+
+async function verifySnapshot(item, url) {
+  const result = item.querySelector("output");
+  item.ariaBusy = "true";
+  result.className = "";
+  result.textContent = "Checking…";
+  render();
+  try {
+    const { sha256, backup } = await api("GET", url);
+    result.textContent = sha256 ? "Checksum verified" : "Layout checked · no checksum";
+    if (backup) result.textContent += " · backup metadata";
+    result.className = sha256 && !backup ? "verified" : "";
+  } catch (error) {
+    result.textContent = error.message;
+    result.className = "failed";
+  } finally {
+    item.ariaBusy = "false";
+    render();
+  }
+}
+
 async function loadSnapshots() {
   const request = ++listing;
   const found = await api("GET", "/snapshots").catch(() => null);
   if (!found || request !== listing) return;
-  $("#snapshots").replaceChildren(...Object.keys(found).map(snapshot => {
+  $("#snapshots").replaceChildren(...Object.entries(found).map(([snapshot, info]) => {
     const item = document.createElement("li");
+    const url = `/snapshots/${encodeURIComponent(snapshot)}`;
+    const created = new Date(info.created * 1000).toLocaleString();
     item.append(
-      element("span", snapshot, { className: snapshot === status.snapshot ? "loaded" : "", title: snapshot }),
-      element("button", "Restore", { ariaLabel: `Restore ${snapshot}`, onclick: () => act("POST", `/snapshots/${snapshot}/restore`) }),
-      element("button", "Delete", { ariaLabel: `Delete ${snapshot}`, onclick: () => act("DELETE", `/snapshots/${snapshot}`) }));
+      element("span", snapshot, { className: snapshot === status.snapshot ? "loaded" : "", title: `${snapshot} · ${created}` }),
+      element("small", `${Math.ceil(info.size / 1048576)} MiB`, { title: created }),
+      element("button", "Restore", { ariaLabel: `Restore ${snapshot}`, onclick: () => act("POST", `${url}/restore`) }),
+      element("button", "Verify", { className: "verify", ariaLabel: `Verify ${snapshot}`, onclick: () => verifySnapshot(item, `${url}/verify`) }),
+      element("button", "Delete", { ariaLabel: `Delete ${snapshot}`, onclick: () => act("DELETE", url) }),
+      element("output", "", { ariaLabel: `Verification of ${snapshot}` }));
     return item;
   }));
   render();

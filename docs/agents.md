@@ -35,7 +35,13 @@ cicvm snap load clean                   # next run starts from the same state
 exit $status
 ```
 
-`snap save` and `snap load` need the stick unplugged. `snap load` restores memory, CPU, devices, flash, hard disk and EEPROM. Snapshots are shared by all VMs. They belong to one engine and firmware, and to the devices that cicvm simulates in the car: when one of them changes, take them again. `cicvm snap prune` then deletes the old ones.
+Unplug the stick, network adapter and phone before `snap save` or `snap load`. A snapshot restores memory, CPU, devices, flash, hard disk and EEPROM. All VMs share snapshots. A different engine, firmware or set of simulated car devices requires new snapshots. `cicvm snap prune` removes the old pairs.
+
+`cicvm snap verify clean` checks the saved files without starting or resuming a VM. In Python, call `vm.verify_snapshot("clean")`. A damaged pair fails before the engine reads it.
+
+- Back up the `.snap` and `.json` files together. From 1.14.2, a SHA-256 checksum covers both the machine state and the metadata. A copy can have a different modification time.
+- Older snapshots get a layout and metadata check only. Preserve the modification time of 1.14.1 snapshots. Load one and save under a new name to add a checksum.
+- If an interrupted save left a matching `.json.bak`, verification reports that it used the backup. Load the snapshot and save under a new name before removing the old files.
 
 ## Copying files
 
