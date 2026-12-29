@@ -14,6 +14,7 @@ from . import __version__
 PACKAGE = Path(__file__).resolve().parent
 ENGINE_EXE = "qemu-system-sh4.exe" if os.name == "nt" else "qemu-system-sh4"
 ENGINE_STAMP = "VERSION"
+INSTALLING = ".cicvm-installing"
 FIRMWARE_FILES = ("ifs.bin", "flash.img")
 CAR = 2         # goes up when the CIC finds other devices in the car: it only looks for them as it starts
 
@@ -62,7 +63,8 @@ class Paths:
         if self.engine != self.home / "engine" / ENGINE_EXE:
             return False
         stamp = self.engine.with_name(ENGINE_STAMP)
-        return not stamp.is_file() or stamp.read_text().strip() != __version__
+        return (not self.engine.is_file() or self.engine.with_name(INSTALLING).exists() or not stamp.is_file()
+                or stamp.read_bytes().strip() != __version__.encode() or not self.engine.stat().st_size)
 
     def problems(self) -> list[str]:
         missing = []
@@ -70,8 +72,13 @@ class Paths:
             missing.append(f"engine not found: {self.engine}")
         elif self.engine_outdated():
             missing.append("the engine comes from another version: run cicvm quit, then cicvm setup")
-        missing += [f"firmware file not found: {self.firmware / name}"
-                    for name in FIRMWARE_FILES if not (self.firmware / name).is_file()]
+        for file in (self.ifs, self.flash):
+            if not file.is_file():
+                missing.append(f"firmware file not found: {file}")
+            elif not file.stat().st_size:
+                missing.append(f"firmware file is empty: {file}")
+        if (self.firmware / INSTALLING).exists():
+            missing.append("firmware setup did not finish: run cicvm setup again with the original images")
         return missing
 
     def check(self) -> None:

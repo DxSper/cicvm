@@ -33,6 +33,9 @@ cicvm setup path/to/IDEmu/cic
 
 `setup` downloads the engine and copies the images. After an upgrade, run `cicvm quit` and `cicvm setup` again for the matching engine.
 
+If Windows locks a file during an update, `setup` puts the previous files back. After an interruption,
+run `cicvm doctor`. If it reports an incomplete firmware installation, run `cicvm setup` again with the original image folder.
+
 ## Use
 
 ```console

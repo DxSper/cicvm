@@ -100,10 +100,13 @@ class Acceptance:
             self.sh(f"test ! -e {file}")
 
     def save(self) -> None:
-        """a snapshot is taken"""
+        """a snapshot is saved and its checksum verified"""
         self.no_files()
         self.eeprom = self.vm.eeprom_read(EEPROM_BYTE, 1)
         self.vm.save(self.snapshot)
+        check = self.vm.verify_snapshot(self.snapshot)
+        expect("snapshot checksum", bool(check.get("sha256")), True)
+        expect("using backup metadata", check.get("backup"), False)
 
     def usb(self) -> None:
         """a script on a USB stick writes to the flash, the disk and the stick"""

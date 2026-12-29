@@ -77,12 +77,14 @@ def setup(args) -> int:
 
     paths = Paths.locate()
     if not paths.engine.is_file() or paths.engine_outdated():
-        print("downloading the engine", flush=True)
+        if not args.json:
+            print("downloading the engine", flush=True)
         install_engine(paths)
     if args.firmware:
         install_firmware(paths, Path(args.firmware))
-    print("\n".join(paths.problems()) or "ready")
-    return FAILED if paths.problems() else 0
+    problems = paths.problems()
+    emit(args, {"ready": not problems, "problems": problems}, "\n".join(problems) or "ready")
+    return FAILED if problems else 0
 
 
 def test(vm: Client, args) -> int:
