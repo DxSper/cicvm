@@ -283,8 +283,9 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
     @app.get("/api/vms/{name}/screen.png", tags=["guest"])
     def screen(name: str) -> Response:
         vm = fleet.get(name)
-        image = vm.display.png() if vm.alive else None
-        if image is None:
+        display = vm.display if vm.alive else None
+        image = display.png() if display else None
+        if image is None or not vm.alive or display is not vm.display:
             raise VMError("nothing on the display yet")
         return Response(image, media_type="image/png")
 
@@ -513,15 +514,16 @@ async def _stream(socket: WebSocket, fleet: Fleet, name: str, *, compact: bool =
         except UnknownVM:
             vm, launch = None, None
         if vm and vm.alive:
-            if (vm, vm.launches) != launch:
-                launch, frame = (vm, vm.launches), -1
+            if vm.run_id != launch:
+                launch, frame = vm.run_id, -1
                 next_status = 0.0
                 offset = max(0, vm.console.size() - LOG_BACKLOG)
-                await socket.send_json({"type": "log", "reset": True, "text": "", "run_id": vm.run_id})
-            sequence = await asyncio.to_thread(vm.display.refresh)
-            if sequence != frame:
-                frame = sequence
-                await socket.send_bytes(await asyncio.to_thread(vm.display.jpeg))
+                await socket.send_json({"type": "log", "reset": True, "text": "", "run_id": launch})
+            frame, picture = await asyncio.to_thread(vm.display.next_jpeg, frame)
+            if vm.run_id != launch or not vm.alive:
+                continue
+            if picture:
+                await socket.send_bytes(picture)
             text, offset = vm.console.read(offset)
             if text:
                 await socket.send_json({"type": "log", "text": text})

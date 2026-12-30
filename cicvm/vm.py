@@ -92,7 +92,6 @@ class VM:
         self.loaded = ""                # snapshot held in the engine's memory
         self._loaded_file: tuple | None = None     # another VM may replace either file
         self.warp = self.paused = False
-        self.launches = 0
         self.run_id = ""
         self.console = Console(self.rundir / LOG)
         self.last_image: Path | None = None
@@ -237,20 +236,23 @@ class VM:
             shutil.rmtree(self.rundir, ignore_errors=True)
             self.rundir.mkdir(parents=True, exist_ok=True)
             self._gps = self._shell = None
+            display = Display(self.rundir / FRAME)
+            run_id = os.urandom(8).hex()
             self.car = Car()
             try:
-                self._engine = Engine(self.paths, self.rundir, self.car.in_port, self.car.out_port,
-                                      boot, flash, disk_image)
+                engine = Engine(self.paths, self.rundir, self.car.in_port, self.car.out_port,
+                                boot, flash, disk_image)
             except Exception:
                 self.car.close()
                 raise
-            self.display = Display(self.rundir / FRAME)
-            self._gps = Gps(self._engine.gps_port)
-            self.video = Video(self._engine.video_port)
-            self.run_id = os.urandom(8).hex()
-        self.launches += 1
-        self._started, self._sticks, self._adapters, self._phones = time.monotonic(), 0, 0, 0
-        self.stick, self.network, self.loaded, self.warp, self.paused = None, None, "", False, False
+            # Readers can ask for a frame as soon as the engine becomes visible.
+            self.display = display
+            self.run_id = run_id
+            self._started, self._sticks, self._adapters, self._phones = time.monotonic(), 0, 0, 0
+            self.stick, self.network, self.loaded, self.warp, self.paused = None, None, "", False, False
+            self._engine = engine
+            self._gps = Gps(engine.gps_port)
+            self.video = Video(engine.video_port)
 
     def _await_ready(self) -> None:
         engine = self._engine

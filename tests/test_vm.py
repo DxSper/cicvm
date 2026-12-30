@@ -50,6 +50,18 @@ def test_direct_start_reads_only_the_requested_snapshot(app, monkeypatch):
     assert machine.state == "ready" and not (file.parent / "ready.snap").exists()
 
 
+def test_screenshot_refuses_a_picture_from_an_old_display(running, http):
+    def replace():
+        running.display = Mock()
+        return b"previous"
+
+    running.display = Mock()
+    running.display.png.side_effect = replace
+    assert http.get("/api/vms/a/screen.png").status_code == 409
+    running.display.png.return_value = b"current"
+    assert http.get("/api/vms/a/screen.png").content == b"current"
+
+
 @pytest.mark.parametrize("name", ["missing", "nul", ""])
 def test_bad_start_snapshot_never_falls_back_to_ready_or_boot(app, monkeypatch, name):
     machine = app.state.fleet.get("test", create=True)

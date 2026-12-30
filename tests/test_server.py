@@ -178,6 +178,42 @@ def test_activity_snapshots_do_not_change_after_they_have_been_read(app):
     assert [e["command"] for e in fleet.activity("a", limit=3)] == ["9", "11", "13"]
 
 
+def test_stream_discards_a_picture_if_the_vm_restarts_while_encoding():
+    resets, frames = [], []
+    vm = SimpleNamespace(alive=True, run_id="first", console=Mock())
+    vm.console.size.return_value = 0
+    vm.console.read.return_value = ("", 0)
+    vm.status = lambda: {"run_id": vm.run_id}
+    fleet = Mock(activity_revision=0)
+    fleet.get.return_value = vm
+    fleet.list.return_value = [vm]
+    fleet.activity.return_value = []
+
+    def restart(frame):
+        vm.run_id = "second"
+        vm.display = Mock()
+        vm.display.next_jpeg.return_value = (1, b"current")
+        return 1, b"previous"
+
+    vm.display = SimpleNamespace(next_jpeg=restart)
+
+    class Socket:
+        async def send_json(self, message):
+            if message.get("reset"):
+                resets.append(message["run_id"])
+
+        async def send_bytes(self, data):
+            frames.append(data)
+
+        async def receive(self):
+            return
+
+    asyncio.run(server._stream(Socket(), fleet, "default"))
+    assert resets == ["first", "second"]
+    assert frames == [b"current"]
+    vm.display.next_jpeg.assert_called_once_with(-1)
+
+
 def test_activity_reports_results_together_and_keeps_a_concurrent_failure(app):
     fleet = app.state.fleet
     with fleet.record("a", "driver", "replay", part=True) as outer:
