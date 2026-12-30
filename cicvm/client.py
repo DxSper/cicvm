@@ -124,12 +124,15 @@ class Client:
             time.sleep(0.1)
 
     @contextlib.contextmanager
-    def _open(self, method: str, path: str, body: dict | None = None) -> Iterator[http.client.HTTPResponse]:
+    def _open(self, method: str, path: str, body: dict | None = None, *,
+              if_none_match: str | None = None) -> Iterator[http.client.HTTPResponse]:
         timeout = HEALTH_TIMEOUT if path == "/api/health" else self.read_timeout
         connection = http.client.HTTPConnection(HOST, self.port, timeout=timeout if method == "GET" else None)
         try:
-            connection.request(method, path, None if body is None else json.dumps(body),
-                               {"Content-Type": "application/json", "X-Agent": self.agent})
+            headers = {"Content-Type": "application/json", "X-Agent": self.agent}
+            if if_none_match:
+                headers["If-None-Match"] = if_none_match
+            connection.request(method, path, None if body is None else json.dumps(body), headers)
             response = connection.getresponse()
             if response.status >= 400:
                 try:
@@ -232,6 +235,15 @@ class Client:
 
     def screenshot(self) -> bytes:
         return self._request("GET", f"/api/vms/{quote(self.vm)}/screen.png")
+
+    def screenshot_if_changed(self, etag: str | None = None) -> tuple[bytes | None, str | None]:
+        """Return (PNG, ETag). Pass the previous ETag to get (None, ETag) for an unchanged frame."""
+        with self._open("GET", f"/api/vms/{quote(self.vm)}/screen.png", if_none_match=etag) as response:
+            if response.status == 304:
+                if not etag:
+                    raise ConnectionError("the service did not return an initial screenshot")
+                return None, etag
+            return response.read(), response.getheader("ETag")
 
     def capture(self, directory: str | Path, label: str = "") -> Path:
         """Save the current screen, log tail and status in a new folder without changing the VM."""

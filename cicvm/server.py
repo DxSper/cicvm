@@ -280,14 +280,21 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
                 event["state"], event["detail"] = "failed", "no match"
         return {"matched": line is not None, "line": line, "offset": offset}
 
-    @app.get("/api/vms/{name}/screen.png", tags=["guest"])
-    def screen(name: str) -> Response:
+    @app.get("/api/vms/{name}/screen.png", tags=["guest"],
+             responses={304: {"description": "Unchanged frame"}})
+    def screen(name: str, if_none_match: Annotated[str | None, Header()] = None) -> Response:
+        """Return the display as a PNG. Send its ETag in If-None-Match to skip unchanged images."""
         vm = fleet.get(name)
         display = vm.display if vm.alive else None
-        image = display.png() if display else None
-        if image is None or not vm.alive or display is not vm.display:
+        launch = vm.run_id
+        sequence, image = display.png_frame() if display else (-1, None)
+        if image is None or not vm.alive or display is not vm.display or launch != vm.run_id:
             raise VMError("nothing on the display yet")
-        return Response(image, media_type="image/png")
+        tag = f'"{launch}-{sequence}"'
+        headers = {"ETag": tag, "Cache-Control": "no-store"}
+        if if_none_match and any(t.strip().removeprefix("W/") in ("*", tag) for t in if_none_match.split(",")):
+            return Response(status_code=304, headers=headers)
+        return Response(image, media_type="image/png", headers=headers)
 
     @app.get("/api/vms/{name}/video", tags=["guest"])
     def video(name: str, timeout: Annotated[float, Query(gt=0, le=MAX_WAIT)] = 60) -> StreamingResponse:

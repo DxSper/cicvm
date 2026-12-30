@@ -54,12 +54,15 @@ class Display:
             return self.sequence
 
     def png(self) -> bytes | None:
+        return self.png_frame()[1]
+
+    def png_frame(self) -> tuple[int, bytes | None]:
         """A lossless screenshot, encoded once per frame even with multiple clients."""
         with self._lock:
-            self.refresh()
+            sequence = self.refresh()
             if self._image and self._png is None:
                 self._png = self._encode("PNG")
-            return self._png
+            return sequence, self._png
 
     def next_jpeg(self, after: int) -> tuple[int, bytes | None]:
         """Read a frame number and its JPEG together, skipping unchanged frames."""

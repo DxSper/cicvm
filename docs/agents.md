@@ -117,6 +117,7 @@ sh 'test -f /mnt/HBpersistence/app/start.sh'
 - `cicvm play --check FILE` checks every line offline, including VM names, regular expressions, numeric limits and EEPROM ranges. Use `cicvm --json play --check FILE` for the step count and the list of VM names. Files used by individual commands and the state of each VM are checked at execution time.
 - `cicvm play -` reads the script from standard input. The same syntax check runs before the first command.
 - `expect` waits up to 10 seconds for the display to look like a picture taken by `shot`. Use `-t 0` for one comparison. A `--region X,Y,W,H` must fit inside both pictures. Pictures that move, such as a highlight fading in, need some `--tolerance`.
+- `expect` skips the transfer and comparison while the picture stays unchanged. In Python, use `png, tag = vm.screenshot_if_changed()`, then `png, tag = vm.screenshot_if_changed(tag)` on each poll. An unchanged frame returns `None` for `png`. HTTP clients can pass the previous `ETag` as `If-None-Match` on `GET /api/vms/{name}/screen.png` to receive HTTP 304.
 
 ### Compare two VMs
 

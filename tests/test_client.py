@@ -10,6 +10,28 @@ import pytest
 from cicvm import cli, client
 
 
+def test_conditional_screenshot_uses_etag_and_still_works_with_older_services(monkeypatch):
+    connection = Mock()
+    monkeypatch.setattr(client.http.client, "HTTPConnection", Mock(return_value=connection))
+    vm = client.Client("one")
+    response = connection.getresponse.return_value
+    response.status = 200
+    response.read.return_value = b"first"
+    response.getheader.return_value = '"frame1"'
+    assert vm.screenshot_if_changed() == (b"first", '"frame1"')
+    assert "If-None-Match" not in connection.request.call_args.args[3]
+    response.status = 304
+    assert vm.screenshot_if_changed('"frame1"') == (None, '"frame1"')
+    assert connection.request.call_args.args[3]["If-None-Match"] == '"frame1"'
+    response.read.assert_called_once()
+    with pytest.raises(ConnectionError):
+        vm.screenshot_if_changed()
+    response.status = 200
+    response.read.return_value = b"legacy"
+    response.getheader.return_value = None
+    assert vm.screenshot_if_changed('"frame1"') == (b"legacy", None)
+
+
 def test_capture_uses_short_reads_and_distinct_folders_without_modifying_a_vm(tmp_path, monkeypatch):
     seen = []
 

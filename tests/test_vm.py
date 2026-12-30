@@ -53,13 +53,34 @@ def test_direct_start_reads_only_the_requested_snapshot(app, monkeypatch):
 def test_screenshot_refuses_a_picture_from_an_old_display(running, http):
     def replace():
         running.display = Mock()
-        return b"previous"
+        return 1, b"previous"
 
     running.display = Mock()
-    running.display.png.side_effect = replace
+    running.display.png_frame.side_effect = replace
     assert http.get("/api/vms/a/screen.png").status_code == 409
-    running.display.png.return_value = b"current"
+    running.display.png_frame.return_value = (1, b"current")
     assert http.get("/api/vms/a/screen.png").content == b"current"
+
+
+def test_screenshot_etag_only_skips_the_same_frame_from_the_same_run(running, http):
+    url = "/api/vms/a/screen.png"
+    running.run_id = "first"
+    running.display = Mock()
+    running.display.png_frame.return_value = (42, b"frame")
+    response = http.get(url)
+    tag = response.headers["etag"]
+    assert response.content == b"frame"
+    assert response.headers["cache-control"] == "no-store"
+    for candidate in (tag, f'"other", W/{tag}', "*"):
+        unchanged = http.get(url, headers={"If-None-Match": candidate})
+        assert unchanged.status_code == 304 and unchanged.content == b""
+        assert unchanged.headers["etag"] == tag
+    running.run_id = "second"
+    restarted = http.get(url, headers={"If-None-Match": tag})
+    assert restarted.status_code == 200 and restarted.headers["etag"] != tag
+    running.display.png_frame.return_value = (43, b"new")
+    changed = http.get(url, headers={"If-None-Match": restarted.headers["etag"]})
+    assert changed.content == b"new" and changed.headers["etag"] != restarted.headers["etag"]
 
 
 @pytest.mark.parametrize("name", ["missing", "nul", ""])

@@ -457,12 +457,16 @@ def expect(vm: Client, args) -> int:
 
     wanted = load(args.file)
     deadline = time.monotonic() + args.timeout
+    etag = None
+    found = False
     while True:
-        shown = load(BytesIO(vm.screenshot()))
-        if shown.size != wanted.size:
-            raise ValueError(f"{args.file} has not the size of the display")
-        difference = max(high for _, high in ImageChops.difference(shown, wanted).getextrema())
-        found = difference <= args.tolerance
+        picture, etag = vm.screenshot_if_changed(etag)
+        if picture is not None:
+            shown = load(BytesIO(picture))
+            if shown.size != wanted.size:
+                raise ValueError(f"{args.file} has not the size of the display")
+            difference = max(high for _, high in ImageChops.difference(shown, wanted).getextrema())
+            found = difference <= args.tolerance
         if found or time.monotonic() > deadline:
             break
         time.sleep(FOLLOW_INTERVAL)

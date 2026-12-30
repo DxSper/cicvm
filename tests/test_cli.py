@@ -275,11 +275,26 @@ def test_expect_compares_a_region(vm, tmp_path, monkeypatch):
     shown.putpixel((0, 0), (0, 9, 0))
     for name, image in (("shown.png", shown), ("wanted.png", wanted)):
         image.save(tmp_path / name)
-    monkeypatch.setattr(Client, "screenshot", lambda self: (tmp_path / "shown.png").read_bytes())
+    data = (tmp_path / "shown.png").read_bytes()
+    monkeypatch.setattr(Client, "screenshot_if_changed", lambda self, etag: (data, None))
     command = ["expect", str(tmp_path / "wanted.png"), "-t", "0"]
     assert cli.main(command) == cli.NO_MATCH
     assert cli.main([*command, "--tolerance", "9"]) == 0
     assert cli.main([*command, "--region", "1,0,7,4"]) == 0
+
+
+@pytest.mark.parametrize("changes", [False, True])
+def test_expect_reuses_the_last_comparison_until_a_new_frame_arrives(vm, tmp_path, monkeypatch, capsys, changes):
+    shown, wanted = tmp_path / "shown.png", tmp_path / "wanted.png"
+    Image.new("RGB", (4, 4), (0, 9, 0)).save(shown)
+    Image.new("RGB", (4, 4)).save(wanted)
+    replies = [(shown.read_bytes(), "one"), (None, "one"), (wanted.read_bytes(), "two") if changes else (None, "one")]
+    fetch = Mock(side_effect=replies)
+    monkeypatch.setattr(Client, "screenshot_if_changed", fetch)
+    monkeypatch.setattr(cli, "time", SimpleNamespace(monotonic=Mock(side_effect=[0, 1, 2, 4]), sleep=Mock()))
+    assert cli.main(["--json", "expect", str(wanted), "-t", "3"]) == (0 if changes else cli.NO_MATCH)
+    assert [args[0][0] for args in fetch.call_args_list] == [None, "one", "one"]
+    assert json.loads(capsys.readouterr().out) == {"found": changes, "difference": 0 if changes else 9}
 
 
 @pytest.mark.parametrize("region", ["8,0,1,1", "0,4,1,1", "7,3,2,2"])
@@ -287,7 +302,7 @@ def test_expect_rejects_pixels_outside_either_picture(vm, tmp_path, monkeypatch,
     shown, wanted = tmp_path / "shown.png", tmp_path / "wanted.png"
     Image.new("RGB", (8, 4)).save(shown)
     Image.new("RGB", (10, 5)).save(wanted)
-    monkeypatch.setattr(Client, "screenshot", lambda self: shown.read_bytes())
+    monkeypatch.setattr(Client, "screenshot_if_changed", lambda self, etag: (shown.read_bytes(), None))
     assert cli.main(["expect", str(wanted), "--region", region, "-t", "0"]) == cli.FAILED
     assert "outside the 8x4 picture" in capsys.readouterr().err
 
