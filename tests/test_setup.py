@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from cicvm import __version__, cli, setup
-from cicvm.paths import ENGINE_EXE, ENGINE_STAMP, INSTALLING, Paths, SetupError
+from cicvm.paths import ENGINE_EXE, ENGINE_STAMP, FIRMWARE_HISTORY, INSTALLING, Paths, SetupError
 
 
 @pytest.fixture
@@ -18,6 +19,7 @@ def paths(tmp_path):
 
 @pytest.fixture
 def release(monkeypatch):
+    monkeypatch.setattr(setup, "ENGINE_FILES", {ENGINE_EXE: hashlib.sha256(b"new").hexdigest()})
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as z:
         z.writestr(ENGINE_EXE, b"new")
@@ -42,6 +44,120 @@ def test_engine_of_another_version_is_replaced(paths, release):
 
 def test_engine_chosen_by_the_user_has_no_version(tmp_path):
     assert not Paths(tmp_path, tmp_path / "mine" / ENGINE_EXE, tmp_path).engine_outdated()
+
+
+def test_offline_upgrade_verifies_all_files_and_only_updates_the_stamp(paths, release, monkeypatch, capsys):
+    setup.install_engine(paths)
+    stamp = paths.engine.with_name(ENGINE_STAMP)
+    stamp.write_text("0.9")
+    library = paths.engine.with_name("support.dll")
+    library.write_bytes(b"support")
+    monkeypatch.setitem(setup.ENGINE_FILES, library.name, hashlib.sha256(b"support").hexdigest())
+    paths.firmware.mkdir()
+    paths.ifs.write_bytes(b"ifs")
+    paths.flash.write_bytes(b"flash")
+    before = {p: p.stat().st_mtime_ns for p in (paths.engine, library, paths.ifs, paths.flash)}
+    original = paths.snapshots()
+    monkeypatch.setattr(Paths, "locate", lambda: paths)
+    monkeypatch.setattr(setup, "_download", lambda name: pytest.fail(f"unexpected download of {name}"))
+    assert cli.main(["setup"]) == 0
+    assert capsys.readouterr().out == "ready\n"
+    assert stamp.read_text() == __version__
+    assert all(p.stat().st_mtime_ns == modified for p, modified in before.items())
+    assert paths.snapshots() == original
+    library.write_bytes(b"changed")
+    assert setup.changed_files(paths.engine.parent) == [library.name]
+    assert not setup.reuse_engine(paths)
+    library.unlink()
+    assert not setup.reuse_engine(paths)
+
+
+def test_setup_repairs_same_version_corruption_and_preserves_unrelated_files(paths, release, monkeypatch, capsys):
+    setup.install_engine(paths)
+    paths.engine.write_bytes(b"bad")
+    personal = paths.engine.with_name("notes.txt")
+    personal.write_text("keep")
+    monkeypatch.setattr(Paths, "locate", lambda: paths)
+    assert cli.main(["setup"]) == cli.FAILED  # no firmware
+    assert "downloading" in capsys.readouterr().out
+    assert paths.engine.read_bytes() == b"new"
+    assert personal.read_text() == "keep"
+
+
+def test_offline_doctor_checks_the_bundle_without_a_service_or_a_valid_port(paths, release, monkeypatch, capsys):
+    setup.install_engine(paths)
+    paths.firmware.mkdir()
+    paths.ifs.write_bytes(b"ifs")
+    paths.flash.write_bytes(b"flash")
+    monkeypatch.setattr(Paths, "locate", lambda: paths)
+    monkeypatch.setattr(cli.Client, "ensure_service", lambda self: pytest.fail("tried to start service"))
+    monkeypatch.setattr(cli.Client, "health", lambda self: pytest.fail("contacted service"))
+    monkeypatch.setenv("CICVM_PORT", "invalid")
+    assert cli.main(["--json", "doctor", "--offline"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["engine_changes"] == result["problems"] == []
+    paths.engine.write_bytes(b"bad")
+    assert cli.main(["--json", "doctor", "--offline"]) == cli.FAILED
+    result = json.loads(capsys.readouterr().out)
+    assert result["engine_changes"] == [ENGINE_EXE]
+    assert "cicvm setup" in result["problems"][0]
+    assert paths.engine.read_bytes() == b"bad"
+    monkeypatch.setenv("CICVM_PORT", "12345")
+    script = paths.home / "check.txt"
+    script.write_text("doctor --offline")
+    assert cli.main(["play", str(script)]) == cli.FAILED
+
+
+def test_doctor_checks_the_running_service_version(paths, monkeypatch, capsys):
+    monkeypatch.setattr(cli.Client, "ensure_service", lambda self: None)
+    monkeypatch.setattr(cli.Client, "health", lambda self: paths.report() | {"version": "0.1", "problems": []})
+    assert cli.main(["--json", "doctor"]) == cli.FAILED
+    result = json.loads(capsys.readouterr().out)
+    assert "service version 0.1" in result["problems"][0]
+    assert "cicvm quit" in result["problems"][0]
+
+
+def test_offline_doctor_leaves_a_custom_engine_alone(paths, monkeypatch, capsys):
+    custom = Paths(paths.home, paths.home / "mine.exe", paths.firmware)
+    custom.engine.write_bytes(b"local build")
+    paths.firmware.mkdir()
+    paths.ifs.write_bytes(b"ifs")
+    paths.flash.write_bytes(b"flash")
+    monkeypatch.setattr(Paths, "locate", lambda: custom)
+    assert cli.main(["--json", "doctor", "--offline"]) == 0
+    assert "engine_changes" not in json.loads(capsys.readouterr().out)
+    custom.engine.write_bytes(b"")
+    assert cli.main(["doctor", "--offline"]) == cli.FAILED
+    assert "engine is empty" in capsys.readouterr().out
+
+
+def test_reuse_does_not_clear_a_previous_interruption(paths, release):
+    setup.install_engine(paths)
+    marker = paths.engine.with_name(INSTALLING)
+    marker.write_text("interrupted")
+    assert not setup.reuse_engine(paths)
+    assert marker.read_text() == "interrupted"
+    setup.install_engine(paths)
+    assert not marker.exists()
+
+
+def test_missing_custom_engine_is_not_an_install_destination(paths, monkeypatch, capsys):
+    custom = Paths(paths.home, paths.home / "custom" / ENGINE_EXE, paths.firmware)
+    monkeypatch.setattr(Paths, "locate", lambda: custom)
+    monkeypatch.setattr(setup, "_download", lambda name: pytest.fail("unexpected download"))
+    assert cli.main(["setup"]) == cli.FAILED
+    assert "engine not found" in capsys.readouterr().out
+    assert not custom.engine.parent.exists()
+
+
+def test_verified_archive_with_wrong_engine_content_is_refused(paths, release, monkeypatch):
+    paths.engine.parent.mkdir()
+    paths.engine.write_bytes(b"keep")
+    monkeypatch.setattr(setup, "ENGINE_FILES", {ENGINE_EXE: hashlib.sha256(b"different engine").hexdigest()})
+    with pytest.raises(SetupError, match="does not match"):
+        setup.install_engine(paths)
+    assert paths.engine.read_bytes() == b"keep"
+    assert not paths.engine.with_name(ENGINE_STAMP).exists()
 
 
 def test_json_setup_is_one_result_even_when_it_downloads_the_engine(paths, release, monkeypatch, capsys):
@@ -137,6 +253,7 @@ def test_firmware_pair_is_installed_together(paths, monkeypatch, existing, locke
     fail_once(monkeypatch, paths.firmware / locked)
     with pytest.raises((OSError, SetupError), match="locked"):
         setup.install_firmware(paths, source)
+    assert not (paths.firmware / FIRMWARE_HISTORY).exists()
     for file in (paths.ifs, paths.flash):
         if existing:
             assert file.read_bytes() == b"old"
@@ -179,6 +296,62 @@ def test_two_setups_cannot_replace_the_same_folder_at_once(paths):
     assert (paths.firmware / "first").read_bytes() == b"one"
 
 
+def test_identical_firmware_with_new_timestamps_keeps_snapshots(paths, monkeypatch, release):
+    setup.install_engine(paths)
+    for name in ("ifs.bin", "flash.img"):
+        (paths.home / name).write_bytes(b"identical" * 100_000)
+    setup.install_firmware(paths, paths.home)
+    original = paths.snapshots()
+    before = paths.ifs.stat().st_mtime_ns
+    for name in ("ifs.bin", "flash.img"):
+        os.utime(paths.home / name, (1_000_000_000, 1_000_000_000))
+    monkeypatch.setattr(setup.shutil, "copy2", lambda *args: pytest.fail("unnecessary copy"))
+    setup.install_firmware(paths, paths.home)
+    assert paths.ifs.stat().st_mtime_ns == before
+    assert paths.snapshots() == original
+
+
+def test_firmware_with_matching_metadata_uses_distinct_snapshot_folders(paths, release):
+    setup.install_engine(paths)
+    source = paths.home / "source"
+    source.mkdir()
+    for name in ("ifs.bin", "flash.img"):
+        (source / name).write_bytes(bytes(524_288) + b"old")
+    setup.install_firmware(paths, source)
+    original = paths.snapshots()
+    changed = source / "flash.img"
+    changed.write_bytes(bytes(524_288) + b"new")
+    before = paths.flash.stat()
+    os.utime(changed, ns=(before.st_atime_ns, before.st_mtime_ns))
+    setup.install_firmware(paths, source)
+    assert paths.flash.read_bytes().endswith(b"new")
+    alternate = paths.snapshots()
+    assert alternate != original
+    for ending, expected in ((b"old", original), (b"new", alternate)):
+        changed.write_bytes(bytes(524_288) + ending)
+        os.utime(changed, ns=(before.st_atime_ns, before.st_mtime_ns))
+        setup.install_firmware(paths, source)
+        assert paths.snapshots() == expected
+
+
+@pytest.mark.parametrize("data", ["{", "[]", '{"stamp": true}', '{"stamp": "partial"}'])
+def test_damaged_firmware_history_cannot_select_or_prune_snapshots(paths, release, data):
+    setup.install_engine(paths)
+    paths.firmware.mkdir()
+    paths.ifs.write_bytes(b"ifs")
+    paths.flash.write_bytes(b"flash")
+    original = paths.snapshots()
+    original.mkdir(parents=True)
+    (original / "ready.snap").touch()
+    (paths.firmware / FIRMWARE_HISTORY).write_text(data)
+    assert "damaged firmware history" in paths.problems()[0]
+    with pytest.raises(SetupError, match="damaged firmware history"):
+        paths.snapshots()
+    with pytest.raises(SetupError, match="damaged firmware history"):
+        paths.stale_snapshots()
+    assert (original / "ready.snap").is_file()
+
+
 def test_empty_firmware_is_refused_before_any_copy(paths):
     (paths.home / "ifs.bin").touch()
     (paths.home / "flash.img").write_bytes(b"new")
@@ -186,6 +359,23 @@ def test_empty_firmware_is_refused_before_any_copy(paths):
         setup.install_firmware(paths, paths.home)
     assert not paths.ifs.exists()
     assert not paths.flash.exists()
+
+
+def test_streamed_engine_hash_preserves_the_snapshot_folder(paths, monkeypatch):
+    from cicvm.paths import CAR, FIRMWARE_FILES
+
+    paths.engine.parent.mkdir()
+    paths.firmware.mkdir()
+    paths.engine.write_bytes(b"engine" * 150_000)
+    paths.ifs.write_bytes(b"ifs")
+    paths.flash.write_bytes(b"flash")
+    digest = hashlib.sha256(paths.engine.read_bytes())
+    digest.update(f"car {CAR}".encode())
+    for name in FIRMWARE_FILES:
+        info = (paths.firmware / name).stat()
+        digest.update(f"{name} {info.st_size} {info.st_mtime_ns}".encode())
+    monkeypatch.setattr(Path, "read_bytes", lambda self: pytest.fail("whole file read"))
+    assert paths.snapshots() == paths.home / "snapshots" / digest.hexdigest()[:12]
 
 
 def test_only_snapshots_of_other_engines_are_pruned(paths, monkeypatch, capsys):

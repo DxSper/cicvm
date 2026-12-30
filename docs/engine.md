@@ -101,3 +101,14 @@ engine/build.sh
 ```
 
 The result is in `engine/dist`, which cicvm uses before an installed engine. It needs a processor with AVX2.
+
+## Packaging a Windows release
+
+The Python package carries the SHA-256 digest of each engine file in `cicvm/engine_files.json`. This lets setup reuse a matching installation after a Python-only update. A locally built engine outside the installation directory is independent of this manifest.
+
+After testing a new engine, generate the manifest from its final ZIP and commit it with the engine changes before building the wheel. To check a release without writing any files, use the second command alone.
+
+```sh
+python tools/engine_manifest.py cicvm-engine-windows-x64.zip
+python tools/engine_manifest.py --check cicvm-engine-windows-x64.zip
+```

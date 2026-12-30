@@ -13,7 +13,7 @@ requires-python = ">=3.11"
 dependencies = ["av>=14", "fastapi>=0.110", "pillow>=10", "psutil>=5.9", "uvicorn>=0.27", "websockets>=12"]
 
 [project.optional-dependencies]
-dev = ["httpx", "pytest", "ruff"]
+dev = ["httpx", "httpx2>=2", "pytest", "ruff"]
 webtest = ["playwright>=1.45"]
 
 [project.scripts]
@@ -29,7 +29,7 @@ path = "cicvm/__init__.py"
 packages = ["cicvm"]
 
 [tool.hatch.build.targets.sdist]
-include = ["cicvm", "tests", "engine/build.sh", "engine/overlay", "engine/patches", "NOTICE.md"]
+include = ["cicvm", "tests", "tools/engine_manifest.py", "engine/build.sh", "engine/overlay", "engine/patches", "NOTICE.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

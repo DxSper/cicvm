@@ -95,20 +95,37 @@ def size_mb(files: list[Path]) -> int:
 # ---- service
 
 def doctor(vm: Client, args) -> int:
-    health = vm.health()
+    from .setup import changed_files
+
+    if args.offline:
+        paths = Paths.locate()
+        health = paths.report()
+    else:
+        health = vm.health()
+        paths = Paths(Path(health["home"]), Path(health["engine"]), Path(health["firmware"]))
     lines = [f"{key:9} {health[key]}" for key in ("version", "engine", "firmware", "home")]
-    lines += [f"missing   {problem}" for problem in health["problems"]] or ["ready"]
-    if not health["problems"] and (old := size_mb(Paths.locate().stale_snapshots())):
+    if health["version"] != __version__:
+        health["problems"].append(
+            f"service version {health['version']} differs from client {__version__}. Run cicvm quit, then cicvm setup")
+    elif paths.managed_engine and paths.engine.is_file():
+        changed = changed_files(paths.engine.parent)
+        health["engine_changes"] = changed
+        if changed:
+            health["problems"].append(f"engine files missing or changed: {', '.join(changed)}. Run cicvm setup")
+        else:
+            lines.append("verified  engine files")
+    lines += [f"problem   {problem}" for problem in health["problems"]] or ["ready"]
+    if not health["problems"] and (old := size_mb(paths.stale_snapshots())):
         lines.append(f"{old} MB of snapshots belong to another engine, firmware or car: cicvm snap prune removes them")
     emit(args, health, "\n".join(lines))
     return FAILED if health["problems"] else 0
 
 
 def setup(args) -> int:
-    from .setup import install_engine, install_firmware
+    from .setup import install_engine, install_firmware, reuse_engine
 
     paths = Paths.locate()
-    if not paths.engine.is_file() or paths.engine_outdated():
+    if paths.managed_engine and not reuse_engine(paths):
         if not args.json:
             print("downloading the engine", flush=True)
         install_engine(paths)
@@ -382,7 +399,7 @@ def play(vm: Client, args) -> int:
 
 
 def run_script(vm: Client, args, steps, commands, report: TextIO | None) -> int:
-    if any(needs_service(s.action) for s in commands):
+    if any(needs_service(s) for s in commands):
         vm.ensure_service()
     # Capture each cursor before any step can produce output, even on a different VM.
     offsets = {}
@@ -946,9 +963,10 @@ def parser() -> argparse.ArgumentParser:
     add(commands, "activity", activity, "print who did what").add_argument("-a", "--all", action="store_true",
                                                                           help="for every VM")
     add(commands, "ui", ui, "open the interface").add_argument("--tab", action="store_true", help="in a browser tab")
-    add(commands, "setup", setup, "download the engine and install the firmware images") \
+    add(commands, "setup", setup, "verify or install the engine and install the firmware images") \
         .add_argument("firmware", nargs="?", metavar="DIR", help="folder with ifs.bin and flash.img")
-    add(commands, "doctor", doctor, "check the installation")
+    add(commands, "doctor", doctor, "check the installation") \
+        .add_argument("--offline", action="store_true", help="check the files without contacting or starting a service")
     add(commands, "test", test, "check everything an installer needs, on a VM of its own") \
         .add_argument("--quick", action="store_true", help="without the reboot, which takes minutes")
     add(commands, "serve", serve, "run the service in the foreground") \
@@ -957,21 +975,23 @@ def parser() -> argparse.ArgumentParser:
     return root
 
 
-def needs_service(action) -> bool:
-    return action not in (quit_service, record, snap_prune, play)
+def needs_service(step) -> bool:
+    return step.action not in (quit_service, record, snap_prune, play) and not (step.action is doctor and step.offline)
 
 
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(encoding="utf-8", errors="replace")
+        if reconfigure := getattr(stream, "reconfigure", None):
+            reconfigure(encoding="utf-8", errors="replace")
     args = parser().parse_args(argv)
     try:
         if args.action in (serve, setup):
             return args.action(args)
         validate(args)
-        port = DEFAULT_PORT if args.action is play and args.check else None
+        offline = (args.action is play and args.check) or (args.action is doctor and args.offline)
+        port = DEFAULT_PORT if offline else None
         vm = Client(args.vm, args.agent, port)
-        if needs_service(args.action):
+        if needs_service(args):
             vm.ensure_service()
         return args.action(vm, args) or 0
     except ApiError as e:

@@ -1,4 +1,5 @@
 import json
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -26,6 +27,14 @@ def play(tmp_path, text: str) -> int:
     script = tmp_path / "script"
     script.write_text(text, encoding="utf-8")
     return cli.main(["play", str(script)])
+
+
+def test_cli_supports_embedded_callers_capturing_json_in_memory(vm, tmp_path):
+    out, err = StringIO(), StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        assert cli.main(["--json", "play", str(tmp_path / "missing"), "--check"]) == cli.FAILED
+    assert json.loads(out.getvalue())["status"] == cli.FAILED
+    assert "missing" in err.getvalue()
 
 
 def test_a_script_waits_from_where_the_last_wait_ended(vm, tmp_path):

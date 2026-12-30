@@ -15,6 +15,8 @@ Use different VM names for independent runs sharing the same snapshots. For comp
 - `cicvm wait` returns 1 when nothing matched in time.
 - `--json` before the command prints one JSON value per result. On a service error, the object includes `error`, `http_status`, `status` (125) and any partial guest output in `output`. Diagnostics still go to standard error.
 - `cicvm --json setup DIR` returns a single report with `ready` and `problems`, even when it first downloads the engine.
+- `cicvm --json doctor --offline` checks the local installation without using a service or port. For an installed engine, `engine_changes` lists files missing from the bundle or differing from the package manifest. An empty list means the files match. A missing executable is reported in `problems`. Run `cicvm setup` to repair the installation.
+- `cicvm doctor` also checks that the service and client versions agree. A custom engine outside the installation directory is checked for presence and nonzero size. Setup never replaces it.
 - `CICVM_VM` selects the VM and `CICVM_AGENT` names you in the activity log. An agent name fits in the `X-Agent` HTTP header with up to 40 printable Latin-1 characters.
 - Commands launched together on the same home and port share one service startup. `cicvm quit` stops every VM and waits for the service to release its port.
 - One operation runs at a time on each VM; others wait up to 30 seconds. Give each agent its own VM.
@@ -47,6 +49,7 @@ Start another VM from the saved state with `cicvm -n second up --snapshot clean`
 
 - Use `cicvm --json snap verify --all` to check every entry in `snap ls`. It returns an array, includes an `error` field for each failed check and exits with 125 if any failed.
 - Before removing snapshots from older setups, preview the exact files and total size with `cicvm snap prune --dry-run`.
+- Use `cicvm setup DIR` to change the installed firmware. Identical images keep their installed dates and snapshots. Before replacing images, setup remembers their sizes, dates and a combined checksum in `.cicvm-firmware.json` in the installed firmware folder. When a later pair has the same sizes and dates, cicvm checks the bytes to select the right snapshot folder. Keep the history file when moving your installation. Manually replacing files bypasses this record.
 - Back up the `.snap` and `.json` files together. From 1.14.2, a SHA-256 checksum covers both the machine state and the metadata. A copy can have a different modification time.
 - Older snapshots get a layout and metadata check only. Preserve the modification time of 1.14.1 snapshots. Load one and save under a new name to add a checksum.
 - If an interrupted save left a matching `.json.bak`, verification reports that it used the backup. Load the snapshot and save under a new name before removing the old files.
