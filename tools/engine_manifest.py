@@ -21,7 +21,7 @@ def manifest(archive: Path) -> str:
                 raise ValueError(f"unexpected engine file {name!r}")
             seen.add(name.lower())
             with bundle.open(entry) as data:
-                files[name] = hashlib.file_digest(data, "sha256").hexdigest()
+                files[name] = {"size": entry.file_size, "sha256": hashlib.file_digest(data, "sha256").hexdigest()}
     if "qemu-system-sh4.exe" not in files:
         raise ValueError("the archive is missing the Windows engine")
     return json.dumps(files, indent=2, sort_keys=True) + "\n"

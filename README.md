@@ -39,6 +39,17 @@ Run `cicvm doctor --offline` to check the local installation without starting th
 If Windows locks a file during an update, `setup` puts the previous files back. After an interruption,
 run `cicvm doctor`. If it reports an incomplete firmware installation, run `cicvm setup` again with the original image folder.
 
+### Install the engine offline
+
+Once the Python package and its dependencies are installed, copy `cicvm-engine-windows-x64.zip` from the matching GitHub release to the PC. Leave it zipped.
+
+```powershell
+cicvm setup path/to/IDEmu/cic --engine-zip .\cicvm-engine-windows-x64.zip
+cicvm doctor --offline
+```
+
+For a Python-only upgrade, `cicvm setup --offline` reuses a matching engine and reports an error if it needs the ZIP.
+
 ## Use
 
 ```console

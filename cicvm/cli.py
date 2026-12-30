@@ -125,7 +125,11 @@ def setup(args) -> int:
     from .setup import install_engine, install_firmware, reuse_engine
 
     paths = Paths.locate()
-    if paths.managed_engine and not reuse_engine(paths):
+    if args.engine_zip:
+        install_engine(paths, Path(args.engine_zip))
+    elif paths.managed_engine and not reuse_engine(paths):
+        if args.offline:
+            raise SetupError("the installed engine is missing or different. Supply the release ZIP with --engine-zip")
         if not args.json:
             print("downloading the engine", flush=True)
         install_engine(paths)
@@ -963,8 +967,10 @@ def parser() -> argparse.ArgumentParser:
     add(commands, "activity", activity, "print who did what").add_argument("-a", "--all", action="store_true",
                                                                           help="for every VM")
     add(commands, "ui", ui, "open the interface").add_argument("--tab", action="store_true", help="in a browser tab")
-    add(commands, "setup", setup, "verify or install the engine and install the firmware images") \
-        .add_argument("firmware", nargs="?", metavar="DIR", help="folder with ifs.bin and flash.img")
+    c = add(commands, "setup", setup, "verify or install the engine and install the firmware images")
+    c.add_argument("firmware", nargs="?", metavar="DIR", help="folder with ifs.bin and flash.img")
+    c.add_argument("--offline", action="store_true", help="never download the engine")
+    c.add_argument("--engine-zip", metavar="FILE", help="install the engine from a local release ZIP")
     add(commands, "doctor", doctor, "check the installation") \
         .add_argument("--offline", action="store_true", help="check the files without contacting or starting a service")
     add(commands, "test", test, "check everything an installer needs, on a VM of its own") \

@@ -15,6 +15,7 @@ Use different VM names for independent runs sharing the same snapshots. For comp
 - `cicvm wait` returns 1 when nothing matched in time.
 - `--json` before the command prints one JSON value per result. On a service error, the object includes `error`, `http_status`, `status` (125) and any partial guest output in `output`. Diagnostics still go to standard error.
 - `cicvm --json setup DIR` returns a single report with `ready` and `problems`, even when it first downloads the engine.
+- `cicvm setup DIR --engine-zip FILE` installs the engine from a local release ZIP. Setup checks the list of files, their sizes and their SHA-256 digests against the Python package before replacing the installed files. It never falls back to a download. Use `--offline` without a ZIP to require an already installed matching engine.
 - `cicvm --json doctor --offline` checks the local installation without using a service or port. For an installed engine, `engine_changes` lists files missing from the bundle or differing from the package manifest. An empty list means the files match. A missing executable is reported in `problems`. Run `cicvm setup` to repair the installation.
 - `cicvm doctor` also checks that the service and client versions agree. A custom engine outside the installation directory is checked for presence and nonzero size. Setup never replaces it.
 - `CICVM_VM` selects the VM and `CICVM_AGENT` names you in the activity log. An agent name fits in the `X-Agent` HTTP header with up to 40 printable Latin-1 characters.

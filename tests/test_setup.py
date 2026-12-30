@@ -17,9 +17,13 @@ def paths(tmp_path):
     return Paths(tmp_path, tmp_path / "engine" / ENGINE_EXE, tmp_path / "firmware")
 
 
+def manifest_entry(data):
+    return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
 @pytest.fixture
 def release(monkeypatch):
-    monkeypatch.setattr(setup, "ENGINE_FILES", {ENGINE_EXE: hashlib.sha256(b"new").hexdigest()})
+    monkeypatch.setattr(setup, "ENGINE_FILES", {ENGINE_EXE: manifest_entry(b"new")})
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as z:
         z.writestr(ENGINE_EXE, b"new")
@@ -46,13 +50,65 @@ def test_engine_chosen_by_the_user_has_no_version(tmp_path):
     assert not Paths(tmp_path, tmp_path / "mine" / ENGINE_EXE, tmp_path).engine_outdated()
 
 
+@pytest.mark.parametrize("offline", [[], ["--offline"]])
+def test_install_from_a_local_archive_never_downloads(paths, release, monkeypatch, capsys, offline):
+    source = paths.home / "my firmware"
+    source.mkdir()
+    (source / "ifs.bin").write_bytes(b"ifs")
+    (source / "flash.img").write_bytes(b"flash")
+    bundle = paths.home / "my engine.zip"
+    bundle.write_bytes(release[setup.ENGINE_ZIP])
+    monkeypatch.setattr(Paths, "locate", lambda: paths)
+    monkeypatch.setattr(setup, "_download", lambda name: pytest.fail("unexpected download"))
+    assert cli.main(["--json", "setup", str(source), *offline, "--engine-zip", str(bundle)]) == 0
+    assert json.loads(capsys.readouterr().out) == {"ready": True, "problems": []}
+    assert paths.engine.read_bytes() == b"new"
+    assert paths.ifs.read_bytes() == b"ifs" and paths.flash.read_bytes() == b"flash"
+    assert cli.main(["setup", "--offline"]) == 0
+
+
+def test_offline_setup_cannot_fall_back_to_download_or_overwrite_firmware(paths, release, monkeypatch, capsys):
+    monkeypatch.setattr(Paths, "locate", lambda: paths)
+    monkeypatch.setattr(setup, "_download", lambda name: pytest.fail("unexpected download"))
+    assert cli.main(["--json", "setup", str(paths.home), "--offline"]) == cli.FAILED
+    assert "--engine-zip" in json.loads(capsys.readouterr().out)["error"]
+    assert not paths.engine.exists() and not paths.firmware.exists()
+
+
+@pytest.mark.parametrize("data", [None, b"wrong size", b"bad"])
+def test_a_mismatched_local_archive_preserves_an_existing_engine(paths, release, monkeypatch, capsys, data):
+    setup.install_engine(paths)
+    bundle = paths.home / "incorrect.zip"
+    if data is None:
+        bundle.write_bytes(b"broken")
+    else:
+        with zipfile.ZipFile(bundle, "w") as archive:
+            archive.writestr(ENGINE_EXE, data)
+    monkeypatch.setattr(Paths, "locate", lambda: paths)
+    monkeypatch.setattr(setup, "_download", lambda name: pytest.fail("unexpected download"))
+    assert cli.main(["--json", "setup", "--engine-zip", str(bundle)]) == cli.FAILED
+    assert "incorrect.zip" in json.loads(capsys.readouterr().out)["error"]
+    assert paths.engine.read_bytes() == b"new"
+    assert not paths.engine_outdated()
+
+
+def test_supplied_archive_never_replaces_a_custom_build(paths, release):
+    custom = Paths(paths.home, paths.home / "engine.exe", paths.firmware)
+    custom.engine.write_bytes(b"mine")
+    bundle = paths.home / "release.zip"
+    bundle.write_bytes(release[setup.ENGINE_ZIP])
+    with pytest.raises(SetupError, match="custom engine"):
+        setup.install_engine(custom, bundle)
+    assert custom.engine.read_bytes() == b"mine"
+
+
 def test_offline_upgrade_verifies_all_files_and_only_updates_the_stamp(paths, release, monkeypatch, capsys):
     setup.install_engine(paths)
     stamp = paths.engine.with_name(ENGINE_STAMP)
     stamp.write_text("0.9")
     library = paths.engine.with_name("support.dll")
     library.write_bytes(b"support")
-    monkeypatch.setitem(setup.ENGINE_FILES, library.name, hashlib.sha256(b"support").hexdigest())
+    monkeypatch.setitem(setup.ENGINE_FILES, library.name, manifest_entry(b"support"))
     paths.firmware.mkdir()
     paths.ifs.write_bytes(b"ifs")
     paths.flash.write_bytes(b"flash")
@@ -153,7 +209,7 @@ def test_missing_custom_engine_is_not_an_install_destination(paths, monkeypatch,
 def test_verified_archive_with_wrong_engine_content_is_refused(paths, release, monkeypatch):
     paths.engine.parent.mkdir()
     paths.engine.write_bytes(b"keep")
-    monkeypatch.setattr(setup, "ENGINE_FILES", {ENGINE_EXE: hashlib.sha256(b"different engine").hexdigest()})
+    monkeypatch.setattr(setup, "ENGINE_FILES", {ENGINE_EXE: manifest_entry(b"old")})
     with pytest.raises(SetupError, match="does not match"):
         setup.install_engine(paths)
     assert paths.engine.read_bytes() == b"keep"

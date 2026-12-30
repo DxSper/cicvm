@@ -78,11 +78,11 @@ def changed_files(folder: Path) -> list[str]:
     changed = []
     for name, expected in ENGINE_FILES.items():
         file = folder / name
-        if not file.is_file():
+        if not file.is_file() or file.stat().st_size != expected["size"]:
             changed.append(name)
             continue
         with file.open("rb") as source:
-            if hashlib.file_digest(source, "sha256").hexdigest() != expected:
+            if hashlib.file_digest(source, "sha256").hexdigest() != expected["sha256"]:
                 changed.append(name)
     return changed
 
@@ -100,26 +100,35 @@ def reuse_engine(paths: Paths) -> bool:
     return True
 
 
-def install_engine(paths: Paths) -> None:
-    archive = _download(ENGINE_ZIP)
-    expected = _download(ENGINE_ZIP + ".sha256").split()
-    if not expected or hashlib.sha256(archive).hexdigest().encode() != expected[0]:
-        raise SetupError(f"{ENGINE_ZIP} is damaged, try again")
+def install_engine(paths: Paths, source: Path | None = None) -> None:
+    """Install the same verified files from a local ZIP or a release download."""
+    if not paths.managed_engine:
+        raise SetupError(f"setup cannot replace the custom engine at {paths.engine}")
+    archive: Path | io.BytesIO
+    if source is None:
+        data = _download(ENGINE_ZIP)
+        expected = _download(ENGINE_ZIP + ".sha256").split()
+        if not expected or hashlib.sha256(data).hexdigest().encode() != expected[0]:
+            raise SetupError(f"{ENGINE_ZIP} is damaged, try again")
+        archive = io.BytesIO(data)
+    else:
+        archive = source
+    name = source or ENGINE_ZIP
     try:
-        with zipfile.ZipFile(io.BytesIO(archive)) as z, _stage(paths.engine.parent) as stage:
+        with zipfile.ZipFile(archive) as z, _stage(paths.engine.parent) as stage:
             if ENGINE_EXE not in z.namelist() or not z.getinfo(ENGINE_EXE).file_size:
-                raise SetupError(f"{ENGINE_ZIP} has no {ENGINE_EXE}")
+                raise SetupError(f"{name} has no {ENGINE_EXE}")
             if sorted(z.namelist()) != sorted(ENGINE_FILES):
-                raise SetupError(f"{ENGINE_ZIP} does not contain the expected engine files")
+                raise SetupError(f"{name} does not contain the expected engine files")
             for entry in z.infolist():
-                if Path(entry.filename).name != entry.filename or entry.filename.startswith("."):
-                    raise SetupError(f"{ENGINE_ZIP} has an unexpected layout")
+                if entry.file_size != ENGINE_FILES[entry.filename]["size"]:
+                    raise SetupError(f"{name} has an unexpected size for {entry.filename}")
                 z.extract(entry, stage)
             if changed := changed_files(stage):
-                raise SetupError(f"{ENGINE_ZIP} does not match this version of cicvm: {', '.join(changed)}")
+                raise SetupError(f"{name} does not match this version of cicvm: {', '.join(changed)}")
             (stage / ENGINE_STAMP).write_text(__version__)
-    except zipfile.BadZipFile as e:
-        raise SetupError(f"{ENGINE_ZIP} is damaged, try again") from e
+    except (zipfile.BadZipFile, RuntimeError) as e:
+        raise SetupError(f"{name} is damaged or unsupported, try again") from e
     except PermissionError as e:
         raise SetupError(f"cannot write {e.filename}: if the engine is in use, run cicvm quit first") from e
 
