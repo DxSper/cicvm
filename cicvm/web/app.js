@@ -51,7 +51,7 @@ async function act(method, path, body) {
 }
 
 function connect() {
-  const socket = new WebSocket(`${location.origin.replace("http", "ws")}/api/stream?vm=${name}`);
+  const socket = new WebSocket(`${location.origin.replace("http", "ws")}/api/stream?vm=${encodeURIComponent(name)}&compact=true`);
   socket.binaryType = "blob";
   socket.onmessage = async ({ data }) => {
     if (data instanceof Blob) return draw(data);

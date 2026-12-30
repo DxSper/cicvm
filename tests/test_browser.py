@@ -44,7 +44,7 @@ def page(browser):
     tab.route("**/*", serve)
     tab.add_init_script("""
         window.WebSocket = class {
-          constructor(url) { if (url.includes("/api/stream")) window.stream = this; }
+          constructor(url) { this.url = url; if (url.includes("/api/stream")) window.stream = this; }
           close() {}
         };
         window.deliver = data => window.stream.onmessage({data: JSON.stringify(data)});
@@ -140,13 +140,18 @@ def test_log_bursts_have_a_bounded_history_and_no_hidden_rows(page):
 
 
 def test_activity_can_be_hidden_and_unchanged_status_keeps_the_rows(page):
+    assert page.evaluate("new URL(stream.url).searchParams.get('compact')") == "true"
     event = {"id": 1, "command": "cicvm up", "time": 0, "agent": "alex", "state": "done", "ms": 10}
     status(page, activity=[event])
     assert page.locator("#activity tbody tr").count() == 0
     page.locator("[data-panel=activity]").click()
     assert page.locator("#activity tbody td").nth(2).text_content() == "cicvm up"
     page.evaluate("window.row = document.querySelector('#activity tbody tr')")
+    page.evaluate("() => deliver({type: 'status', vms: []})")
+    assert page.evaluate("row === document.querySelector('#activity tbody tr')")
     status(page, activity=[event])
     assert page.evaluate("row === document.querySelector('#activity tbody tr')")
     status(page, activity=[event | {"ms": 505, "state": "failed", "detail": "no VM"}])
     assert page.locator("#activity tbody small").text_content() == "no VM"
+    status(page, activity=[])
+    assert page.locator("#activity tbody tr").count() == 0

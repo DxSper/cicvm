@@ -25,6 +25,7 @@ class Fleet:
         self._lock = threading.Lock()
         self._ids = itertools.count(1)
         self._activity: deque[dict] = deque(maxlen=HISTORY)
+        self.activity_revision = 0
 
     def list(self) -> list[VM]:
         return list(self._vms.values())
@@ -65,17 +66,28 @@ class Fleet:
                 event = {"id": next(self._ids), "time": time.time(), "vm": vm, "agent": agent,
                          "command": command, "state": "running", "ms": None, "detail": ""}
                 self._activity.append(event)
+                self.activity_revision += 1
+            result = event.copy()
         start = time.monotonic()
         try:
-            yield event
+            yield result
         except Exception as e:
-            event |= {"state": "failed", "detail": str(e)[:300]}
+            result |= {"state": "failed", "detail": str(e)[:300]}
             raise
         else:
-            if event["state"] == "running":
-                event["state"] = "done"
+            if result["state"] == "running":
+                result["state"] = "done"
         finally:
-            event["ms"] = round((time.monotonic() - start) * 1000)
+            result["ms"] = round((time.monotonic() - start) * 1000)
+            with self._lock:
+                # Publish state, duration and detail together. A late successful part
+                # must not hide an error already reported by a concurrent part.
+                if event["state"] != "failed" or result["state"] == "failed":
+                    event.update(result)
+                    self.activity_revision += 1
 
-    def activity(self, vm: str | None = None) -> list[dict]:
-        return [e for e in list(self._activity) if vm is None or e["vm"] == vm]
+    def activity(self, vm: str | None = None, *, limit: int | None = None) -> list[dict]:
+        """A consistent copy of the most recent matching entries, oldest first."""
+        with self._lock:
+            recent = (dict(e) for e in reversed(self._activity) if vm is None or e["vm"] == vm)
+            return list(itertools.islice(recent, limit))[::-1]

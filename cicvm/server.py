@@ -461,14 +461,14 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
     # ---- live view
 
     @app.websocket("/api/stream")
-    async def stream(socket: WebSocket, vm: str = "default"):
-        """JSON messages for status, log and activity; binary messages are JPEG frames."""
+    async def stream(socket: WebSocket, vm: str = "default", compact: bool = False):
+        """Binary JPEG frames and JSON status and log updates. Compact mode omits unchanged activity."""
         if not request_allowed(socket.headers):
             await socket.close(1008)
             return
         await socket.accept()
         with contextlib.suppress(WebSocketDisconnect, RuntimeError):
-            await _stream(socket, fleet, vm)
+            await _stream(socket, fleet, vm, compact=compact)
 
     @app.websocket("/api/video")
     async def watch(socket: WebSocket, vm: str = "default"):
@@ -503,10 +503,10 @@ async def _watch(socket: WebSocket, vm: VM) -> None:
         viewer.close()
 
 
-async def _stream(socket: WebSocket, fleet: Fleet, name: str) -> None:
+async def _stream(socket: WebSocket, fleet: Fleet, name: str, *, compact: bool = False) -> None:
     clock = asyncio.get_running_loop().time
     launch, frame, offset = None, -1, 0
-    next_status, last_events = 0.0, None
+    next_status, revision, last_events = 0.0, -1, None
     while True:
         try:
             vm = fleet.get(name)
@@ -515,6 +515,7 @@ async def _stream(socket: WebSocket, fleet: Fleet, name: str) -> None:
         if vm and vm.alive:
             if (vm, vm.launches) != launch:
                 launch, frame = (vm, vm.launches), -1
+                next_status = 0.0
                 offset = max(0, vm.console.size() - LOG_BACKLOG)
                 await socket.send_json({"type": "log", "reset": True, "text": "", "run_id": vm.run_id})
             sequence = await asyncio.to_thread(vm.display.refresh)
@@ -524,11 +525,16 @@ async def _stream(socket: WebSocket, fleet: Fleet, name: str) -> None:
             text, offset = vm.console.read(offset)
             if text:
                 await socket.send_json({"type": "log", "text": text})
-        events = [dict(e) for e in fleet.activity(name)[-100:]]
+        events = last_events
+        if revision != fleet.activity_revision:
+            revision = fleet.activity_revision
+            events = fleet.activity(name, limit=100)
         if events != last_events or clock() >= next_status:
+            message = {"type": "status", "vms": [v.status() for v in fleet.list()]}
+            if not compact or events != last_events:
+                message["activity"] = events
             last_events, next_status = events, clock() + STATUS_INTERVAL
-            await socket.send_json({"type": "status", "vms": [v.status() for v in fleet.list()],
-                                    "activity": events})
+            await socket.send_json(message)
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(FRAME_INTERVAL):
                 await socket.receive()

@@ -1,9 +1,11 @@
+import asyncio
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from conftest import LOCAL
 
-from cicvm import cli
+from cicvm import cli, server
 from cicvm.car import Trip
 from cicvm.vm import FAULTS, VM, VMError, unfit_for_windows
 
@@ -131,6 +133,62 @@ def test_stream_sends_status(http):
     with http.websocket_connect("/api/stream", headers={"Host": "127.0.0.1:7785"}) as socket:
         message = socket.receive_json()
     assert message == {"type": "status", "vms": [], "activity": []}
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_stream_sends_changes_without_reading_idle_activity_each_frame(app, monkeypatch, compact):
+    fleet = app.state.fleet
+    reads = Mock(wraps=fleet.activity)
+    monkeypatch.setattr(fleet, "activity", reads)
+    monkeypatch.setattr(server, "STATUS_INTERVAL", 0)
+    messages = []
+
+    class Socket:
+        async def send_json(self, message):
+            messages.append(message)
+
+        async def receive(self):
+            if len(messages) == 5:
+                return  # disconnect
+            if len(messages) == 3:
+                with fleet.record("red", "driver", "key menu"):
+                    pass
+            raise TimeoutError
+
+    asyncio.run(server._stream(Socket(), fleet, "red", compact=compact))
+    assert reads.call_count == 2
+    assert messages[0]["activity"] == []
+    assert messages[3]["activity"][0]["command"] == "key menu"
+    assert all("vms" in message for message in messages)
+    assert [i for i, message in enumerate(messages) if "activity" in message] == (
+        [0, 3] if compact else list(range(5)))
+
+
+def test_activity_snapshots_do_not_change_after_they_have_been_read(app):
+    fleet = app.state.fleet
+    with fleet.record("a", "driver", "turn 1"):
+        start = fleet.activity_revision
+        running = fleet.activity("a")
+    assert fleet.activity_revision > start
+    assert running[0]["state"] == "running"
+    assert fleet.activity("a")[0]["state"] == "done"
+    for k in range(15):
+        with fleet.record("a" if k % 2 else "b", "driver", str(k)):
+            pass
+    assert [e["command"] for e in fleet.activity("a", limit=3)] == ["9", "11", "13"]
+
+
+def test_activity_reports_results_together_and_keeps_a_concurrent_failure(app):
+    fleet = app.state.fleet
+    with fleet.record("a", "driver", "replay", part=True) as outer:
+        outer["detail"] = "part one"
+        assert fleet.activity("a")[0]["detail"] == ""
+        with pytest.raises(VMError), fleet.record("a", "driver", "replay", part=True):
+            raise VMError("part two failed")
+    event, = fleet.activity("a")
+    assert event["state"] == "failed"
+    assert event["detail"] == "part two failed"
+    assert event["ms"] is not None and outer["ms"] is not None
 
 
 def test_every_command_parses():

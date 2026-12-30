@@ -192,6 +192,8 @@ Any other language can use the HTTP API. Its reference is on <http://127.0.0.1:7
 
 The VM status includes a `run_id` for the current launch and the current `trip` when ready. Clients that queue controls can send that ID in the `X-Cicvm-Run` header with `POST /api/vms/{name}/input` and `POST /api/vms/{name}/car`. After a restart or replacement, stale input is rejected with HTTP 409. The browser does this automatically.
 
+The WebSocket at `/api/stream?vm=default` sends JPEG frames as binary messages and status and log updates as JSON. Add `&compact=true` to receive the latest 100 activity entries on connection and whenever they change. Keep the previous list when a status message omits `activity`. An explicit empty list clears it. Without this option, every status message includes the list.
+
 ## The guest
 
 - The shell is a root `ksh`. It keeps its directory and variables between commands.
