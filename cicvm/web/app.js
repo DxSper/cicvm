@@ -1,6 +1,7 @@
 const $ = selector => document.querySelector(selector);
 const name = new URLSearchParams(location.search).get("vm") || "default";
 const LOG_LINES = 5000;
+const LOG_CHARS = 2 * 1024 * 1024;
 const DETENT = 15;              // degrees of the dial for one step of the knob
 const STATES = { off: "Off", starting: "Starting", ready: "Running", failed: "Failed" };
 
@@ -266,6 +267,10 @@ function watchVideo(wanted) {
 const lines = [];
 let partial = "";
 let following = true;
+let logSize = 0;
+let nextLine = 0;
+let rendered = 0;
+let paintLog = false;
 
 function severity(line) {
   if (/\b(error|fail(ed|ure)?|fatal|exception|sigsegv)\b/i.test(line)) return "error";
@@ -276,28 +281,53 @@ function appendLog({ text, reset }) {
   if (reset) {
     lines.length = 0;
     partial = "";
+    logSize = nextLine = rendered = 0;
+    following = true;
+    $("#follow").hidden = true;
     $("#log").replaceChildren();
   }
   const parts = (partial + text).split("\n");
-  partial = parts.pop();
-  const added = parts.filter(Boolean);
-  lines.push(...added);
-  lines.splice(0, lines.length - LOG_LINES);
-  showLines(added);
+  partial = parts.pop().slice(-LOG_CHARS);
+  // A single message can exceed the browser's argument limit. Never spread it into a call.
+  for (const line of parts.filter(Boolean).slice(-LOG_LINES)) {
+    const tail = line.slice(-LOG_CHARS);
+    lines.push(tail);
+    logSize += tail.length;
+    nextLine++;
+  }
+  let remove = 0;
+  while (lines.length - remove > LOG_LINES || logSize > LOG_CHARS) logSize -= lines[remove++].length;
+  if (remove) lines.splice(0, remove);
+  if (!paintLog && !$("#log").hidden) {
+    paintLog = true;
+    requestAnimationFrame(() => { paintLog = false; showLines(); });
+  }
 }
 
-function showLines(added) {
-  const wanted = $("#filter").value.toLowerCase();
+function showLines() {
   const log = $("#log");
-  log.append(...added.filter(line => line.toLowerCase().includes(wanted))
-    .map(line => element("p", line, { className: severity(line) })));
-  while (log.childElementCount > LOG_LINES) log.firstChild.remove();
+  if (log.hidden) return;
+  const wanted = $("#filter").value.toLowerCase();
+  const first = nextLine - lines.length;
+  if (rendered <= first) log.replaceChildren();
+  // Evict old matches even when none of the incoming lines pass the filter.
+  while (log.firstChild && Number(log.firstChild.dataset.line) < first) log.firstChild.remove();
+  const rows = document.createDocumentFragment();
+  for (let i = Math.max(rendered, first); i < nextLine; i++) {
+    const line = lines[i - first];
+    if (wanted && !line.toLowerCase().includes(wanted)) continue;
+    const row = element("p", line, { className: severity(line) });
+    row.dataset.line = i;
+    rows.append(row);
+  }
+  log.append(rows);
+  rendered = nextLine;
   if (following) log.scrollTop = log.scrollHeight;
 }
 
 $("#filter").oninput = () => {
-  $("#log").replaceChildren();
-  showLines(lines);
+  rendered = 0;
+  showLines();
 };
 $("#log").onscroll = ({ target }) => {
   if (target.hidden) return;
@@ -323,7 +353,8 @@ function show(panel) {
   $("#hide").hidden = !panel;
   $("#filter").hidden = !log;
   $("#follow").hidden = !log || following;
-  if (log && following) $("#log").scrollTop = $("#log").scrollHeight;
+  if (log) showLines();
+  if (panel === "activity") renderActivity();
   if (panel === "terminal") $("#prompt input").focus();
   watchVideo(Boolean(status.video) && panel === "video");
 }
@@ -384,8 +415,18 @@ function took({ state, ms }) {
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
 }
 
+let activity = [];
+let paintedActivity;
 function renderActivity(events) {
-  $("#activity tbody").replaceChildren(...events.toReversed().map(event => {
+  if (events && (events.length !== activity.length || events.some((event, i) => {
+    const old = activity[i];
+    return old.id !== event.id || old.time !== event.time || old.ms !== event.ms ||
+      old.agent !== event.agent || old.command !== event.command ||
+      old.state !== event.state || old.detail !== event.detail;
+  }))) activity = events;
+  if ($("#activity").hidden || activity === paintedActivity) return;
+  paintedActivity = activity;
+  $("#activity tbody").replaceChildren(...activity.toReversed().map(event => {
     const row = document.createElement("tr");
     const command = element("td", event.command);
     if (event.detail) command.append(element("small", event.detail));

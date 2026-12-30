@@ -121,3 +121,32 @@ def test_slow_decoder_keeps_updating_and_never_draws_the_previous_run(page):
     assert page.evaluate("drawn") == [1]
     page.evaluate("finish.shift()()")
     assert page.evaluate("drawn") == [1, 4]
+
+
+def test_log_bursts_have_a_bounded_history_and_no_hidden_rows(page):
+    status(page)
+    page.evaluate("""() => deliver({type: "log", text: "x\\n".repeat(150000) + "last "})""")
+    page.evaluate("() => deliver({type: 'log', text: 'line\\n'})")
+    assert page.locator("#log p").count() == 0
+    page.locator("[data-panel=log]").click()
+    page.wait_for_function("() => document.querySelector('#log').childElementCount === 5000")
+    assert page.locator("#log p").last.text_content() == "last line"
+    page.locator("#filter").fill("LAST")
+    page.wait_for_function("() => document.querySelector('#log').childElementCount === 1")
+    page.evaluate("""() => deliver({type: "log", text: "replacement\\n".repeat(5000)})""")
+    page.wait_for_function("() => document.querySelector('#log').childElementCount === 0")
+    page.evaluate("() => deliver({type: 'log', text: 'last warning\\n'})")
+    assert page.locator("#log p.warning").text_content() == "last warning"
+
+
+def test_activity_can_be_hidden_and_unchanged_status_keeps_the_rows(page):
+    event = {"id": 1, "command": "cicvm up", "time": 0, "agent": "alex", "state": "done", "ms": 10}
+    status(page, activity=[event])
+    assert page.locator("#activity tbody tr").count() == 0
+    page.locator("[data-panel=activity]").click()
+    assert page.locator("#activity tbody td").nth(2).text_content() == "cicvm up"
+    page.evaluate("window.row = document.querySelector('#activity tbody tr')")
+    status(page, activity=[event])
+    assert page.evaluate("row === document.querySelector('#activity tbody tr')")
+    status(page, activity=[event | {"ms": 505, "state": "failed", "detail": "no VM"}])
+    assert page.locator("#activity tbody small").text_content() == "no VM"
