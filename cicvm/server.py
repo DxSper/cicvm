@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import shlex
+from collections.abc import Callable
 from pathlib import Path
 from tarfile import TarError
 from typing import Annotated, Literal
@@ -130,7 +131,7 @@ def request_allowed(headers) -> bool:
     return origin is None or urlsplit(origin).netloc == host
 
 
-def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
+def create_app(paths: Paths | None = None, on_quit: Callable[[], int | None] = lambda: None) -> FastAPI:
     fleet = Fleet(paths or Paths.locate())
 
     @contextlib.asynccontextmanager
@@ -175,8 +176,8 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
     @app.post("/api/quit", tags=["service"])
     def quit_service() -> dict:
         fleet.stop_all()
-        on_quit()
-        return {}
+        pid = on_quit()
+        return {"pid": pid} if pid is not None else {}
 
     # ---- power
 

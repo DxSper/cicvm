@@ -17,6 +17,17 @@ def test_other_sites_are_refused(http):
     assert http.get("/api/vms", headers={"Host": "example.com"}).status_code == 403
 
 
+@pytest.mark.parametrize("pid,reply", [(None, {}), (9876, {"pid": 9876})])
+def test_quit_reports_only_the_process_of_a_standalone_service(app, pid, reply):
+    from fastapi.testclient import TestClient
+
+    notify = Mock(return_value=pid)
+    service = server.create_app(app.state.fleet.paths, on_quit=notify)
+    with TestClient(service, base_url=LOCAL) as client:
+        assert client.post("/api/quit").json() == reply
+    notify.assert_called_once_with()
+
+
 def test_health_resolves_a_relative_service_home(http, app, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CICVM_HOME", "relative")

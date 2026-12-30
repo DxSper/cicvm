@@ -5,6 +5,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, call
 
+import psutil
 import pytest
 
 from cicvm import cli, client
@@ -199,6 +200,53 @@ def test_quit_waits_until_a_restart_can_bind_the_port(monkeypatch):
     service.quit()
     service.call.assert_called_once_with("POST", "/api/quit")
     assert free.call_count == 3
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows venv launcher")
+def test_service_waits_only_for_a_known_venv_launcher(monkeypatch):
+    launcher = Mock()
+    launcher.ppid.return_value = 12
+    launcher.exe.return_value = client.sys.executable
+    monkeypatch.setattr(psutil, "Process", Mock(return_value=launcher))
+    monkeypatch.setattr(os, "getppid", lambda: 34)
+    monkeypatch.setenv("CICVM_STARTED_BY", "12")
+    assert cli._service_pid() == 34
+    assert "CICVM_STARTED_BY" not in os.environ
+    assert cli._service_pid() == os.getpid()
+    monkeypatch.setenv("CICVM_STARTED_BY", "56")
+    assert cli._service_pid() == os.getpid()
+    launcher.exe.return_value = "other.exe"
+    monkeypatch.setenv("CICVM_STARTED_BY", "12")
+    assert cli._service_pid() == os.getpid()
+
+
+def test_quit_waits_for_the_service_to_release_its_files(monkeypatch):
+    service = client.Client()
+    pid = os.getpid() + 1
+    service.call = Mock(return_value={"pid": pid})
+    process = Mock()
+    monkeypatch.setattr(psutil, "Process", process)
+    monkeypatch.setattr(client, "_port_free", lambda port: True)
+    service.quit()
+    process.assert_called_once_with(pid)
+    timeout = process.return_value.wait.call_args.kwargs["timeout"]
+    assert 0 < timeout <= client.STOP_TIMEOUT
+    process.return_value.wait.side_effect = psutil.TimeoutExpired(timeout)
+    with pytest.raises(TimeoutError, match="did not exit"):
+        service.quit()
+    process.return_value.wait.side_effect = psutil.NoSuchProcess(pid)
+    service.quit()
+
+
+@pytest.mark.parametrize("pid", [None, os.getpid(), False, -1, "1234", 2**65])
+def test_embedded_service_does_not_wait_for_itself_or_an_invalid_pid(monkeypatch, pid):
+    service = client.Client()
+    service.call = Mock(return_value={"pid": pid})
+    process = Mock()
+    monkeypatch.setattr(psutil, "Process", process)
+    monkeypatch.setattr(client, "_port_free", lambda port: True)
+    service.quit()
+    process.assert_not_called()
 
 
 def test_quit_reports_a_port_that_does_not_close(monkeypatch):

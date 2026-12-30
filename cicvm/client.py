@@ -109,6 +109,7 @@ class Client:
         for key in ("CICVM_HOME", "CICVM_ENGINE", "CICVM_FIRMWARE"):
             if value := env.get(key):
                 env[key] = os.path.abspath(value)
+        env["CICVM_STARTED_BY"] = str(os.getpid())
         flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
         with open(home / "service.log", "ab") as log:
             process = subprocess.Popen(
@@ -172,8 +173,22 @@ class Client:
         return self.call("GET", "/api/activity" + ("" if all_vms else f"?vm={quote(self.vm, safe='')}"))
 
     def quit(self) -> None:
-        self.call("POST", "/api/quit")
+        """Wait for the standalone service to release its files as well as its port."""
+        reply = self.call("POST", "/api/quit")
         deadline = time.monotonic() + STOP_TIMEOUT
+        pid = reply.get("pid") if isinstance(reply, dict) else None
+        if type(pid) is int and 0 < pid <= 0x7FFFFFFF and pid != os.getpid():
+            import psutil
+
+            try:
+                psutil.Process(pid).wait(timeout=max(0, deadline - time.monotonic()))
+            except psutil.NoSuchProcess:
+                pass
+            except psutil.TimeoutExpired as e:
+                raise TimeoutError(f"the service on port {self.port} did not exit in {STOP_TIMEOUT} s") from e
+            except psutil.AccessDenied as e:
+                raise PermissionError(f"cannot wait for the service on port {self.port} to exit") from e
+        # Older and embedded services do not provide a process ID.
         while not _port_free(self.port):
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"the service did not release port {self.port} in {STOP_TIMEOUT} s")

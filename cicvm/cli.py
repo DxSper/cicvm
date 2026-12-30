@@ -149,13 +149,30 @@ def test(vm: Client, args) -> int:
     return 0 if Acceptance(vm, report).run(reboot=not args.quick) else FAILED
 
 
+def _service_pid() -> int:
+    """On Windows the venv launcher can hold service.log beyond the interpreter's exit."""
+    pid = os.getpid()
+    starter = os.environ.pop("CICVM_STARTED_BY", "")
+    if os.name == "nt" and starter and str(parent := os.getppid()) != starter:
+        import psutil
+
+        with contextlib.suppress(psutil.Error, OSError):
+            launcher = psutil.Process(parent)
+            if str(launcher.ppid()) == starter and Path(launcher.exe()) == Path(sys.executable):
+                return parent
+    return pid
+
+
 def serve(args) -> int:
     import uvicorn
 
     from .server import create_app
 
-    def on_quit():
+    pid = _service_pid()
+
+    def on_quit() -> int:
         server.should_exit = True
+        return pid
 
     config = uvicorn.Config(create_app(on_quit=on_quit), host="127.0.0.1", port=args.port,
                             log_level="warning", timeout_graceful_shutdown=2)

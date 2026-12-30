@@ -19,7 +19,7 @@ Use different VM names for independent runs sharing the same snapshots. For comp
 - `cicvm --json doctor --offline` checks the local installation without using a service or port. For an installed engine, `engine_changes` lists files missing from the bundle or differing from the package manifest. An empty list means the files match. A missing executable is reported in `problems`. Run `cicvm setup` to repair the installation.
 - `cicvm doctor` also checks that the service and client versions agree. A custom engine outside the installation directory is checked for presence and nonzero size. Setup never replaces it.
 - `CICVM_VM` selects the VM and `CICVM_AGENT` names you in the activity log. An agent name fits in the `X-Agent` HTTP header with up to 40 printable Latin-1 characters.
-- Commands launched together on the same home and port share one service startup. `cicvm quit` stops every VM and waits for the service to release its port.
+- Commands launched together on the same home and port share one service startup. `cicvm quit` stops every VM and waits for the standalone service to exit and release its port and log file.
 - One operation runs at a time on each VM; others wait up to 30 seconds. Give each agent its own VM.
 - `cicvm pause` freezes a VM and its clock. Reading the log, display or trip values leaves it paused. Sending controls or changing the trip resumes it.
 
