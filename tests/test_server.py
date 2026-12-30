@@ -4,6 +4,7 @@ import pytest
 from conftest import LOCAL
 
 from cicvm import cli
+from cicvm.car import Trip
 from cicvm.vm import FAULTS, VM, VMError, unfit_for_windows
 
 
@@ -90,7 +91,7 @@ def test_a_stopped_vm_refuses_work(app, http):
 def test_the_next_operation_resumes_a_paused_vm(app, http):
     vm, sent = app.state.fleet.get("a", create=True), []
     vm.state, vm._engine = "ready", SimpleNamespace(alive=True, monitor=sent.append, usage=dict, stop=lambda: None)
-    vm.car = SimpleNamespace(turn=lambda steps: sent.append(steps), close=lambda: None, quiet=False)
+    vm.car = SimpleNamespace(turn=lambda steps: sent.append(steps), close=lambda: None, quiet=False, trip=Trip())
     vm._gps = vm.car
     vm._shell = None
     assert http.post("/api/vms/a/pause").status_code == 200
@@ -174,10 +175,30 @@ def test_the_parts_of_a_command_make_one_entry(app, http):
 
 def test_the_trip_reaches_the_car(app, http):
     vm, sent = app.state.fleet.get("a", create=True), []
-    vm.drive = lambda **values: sent.append(values) or values
+    vm.drive = lambda run_id=None, **values: sent.append(values) or values
     assert http.post("/api/vms/a/car", json={"speed": 50, "average_speed": 40.5}).json() == sent[0]
     assert http.post("/api/vms/a/car", json={"speed": -1}).status_code == 422
     assert sent == [{"speed": 50, "average_speed": 40.5}]
+
+
+@pytest.mark.parametrize("route,body", [
+    ("input", {"key": "menu"}), ("input", {"turn": -3}), ("input", {"volume": 2}), ("car", {"range": 124}),
+])
+def test_stale_controls_cannot_wake_a_new_vm_with_the_same_name(app, http, route, body):
+    vm, sent = app.state.fleet.get("a", create=True), []
+    vm.state, vm.run_id, vm.paused = "ready", "run-two", True
+    vm._engine = SimpleNamespace(alive=True, monitor=sent.append, usage=dict, stop=lambda: None)
+    vm.car = SimpleNamespace(quiet=True, trip=Trip(range=206), close=lambda: None)
+    status = http.get("/api/vms/a").json()
+    assert status["run_id"] == "run-two" and status["trip"]["range"] == 206
+    assert http.post("/api/vms/a/car", json={}).json() == status["trip"]
+    assert http.get("/api/activity").json() == []
+    result = http.post(f"/api/vms/a/{route}", headers={"X-Cicvm-Run": "run-one"}, json=body)
+    assert result.status_code == 409 and "restarted" in result.json()["error"]
+    assert vm.paused and not sent
+    vm.car.turn = sent.append
+    result = http.post("/api/vms/a/input", headers={"X-Cicvm-Run": "run-two"}, json={"turn": 1})
+    assert result.status_code == 200 and sent == ["cont", 1]
 
 
 @pytest.mark.parametrize("faults", ["", "fail", "fail_next; drop", "fail_addr 0x100 0x1ff",

@@ -209,11 +209,18 @@ class Car:
                 self.message(*PANEL, VOLUME, bytes(2))
                 left -= n
 
+    @property
+    def trip(self) -> Trip:
+        """The last immutable set of readings. A status poll never sends a message."""
+        return self._trip
+
     def drive(self, **values: float) -> Trip:
         """Change some values of the trip. Returns all of them."""
+        if not values:
+            return self.trip
         with self._lock:
             trip = self._trip._replace(**values)
-            for key, data in (trip.messages(*values) if values else {}).items():
+            for key, data in trip.messages(*values).items():
                 self.message(*key, data)
             self._trip = trip
             return trip

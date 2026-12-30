@@ -312,7 +312,7 @@ def test_failed_save_keeps_previous_changes_baseline(running):
 def test_reboot_preserves_storage_and_trip_and_removes_snapshot(running):
     trip = {"speed": 42.0, "range": 180.0}
     eeprom = bytes(range(256)) * (EEPROM_SIZE // 256)
-    running.car.drive.return_value._asdict.return_value = trip
+    running.car.trip._asdict.return_value = trip
     folder = running.paths.home / "run"
     flash, disk = folder / "a.flash", folder / "a.disk"
     snapshot = folder / "a.snap"

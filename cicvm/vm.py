@@ -93,6 +93,7 @@ class VM:
         self._loaded_file: tuple | None = None     # another VM may replace either file
         self.warp = self.paused = False
         self.launches = 0
+        self.run_id = ""
         self.console = Console(self.rundir / LOG)
         self.last_image: Path | None = None
         self._stick = ""                # its name in the engine
@@ -148,7 +149,7 @@ class VM:
         engine, phone, video = self._engine, self.phone, self.video
         if self.state == "ready" and engine and not engine.alive:
             self.state, self.error = "failed", engine.last_words() or "the engine stopped"
-        status = {"name": self.name, "state": self.state, "error": self.error, "task": self.task,
+        status = {"name": self.name, "state": self.state, "error": self.error, "task": self.task, "run_id": self.run_id,
                   "snapshot": self.loaded, "warp": self.warp, "paused": self.paused, "usb": self.stick,
                   "network": self.network, "phone": phone.status() if phone else None,
                   "video": video.status() if video else None}
@@ -156,6 +157,8 @@ class VM:
             status |= engine.usage()
             status["uptime"] = round(time.monotonic() - self._started)
             status["log"] = self.console.size()
+            if self.state == "ready":
+                status["trip"] = self.car.trip._asdict()
             if self.state == "starting":
                 status["progress"] = self.console.progress()
         return status
@@ -244,6 +247,7 @@ class VM:
             self.display = Display(self.rundir / FRAME)
             self._gps = Gps(self._engine.gps_port)
             self.video = Video(self._engine.video_port)
+            self.run_id = os.urandom(8).hex()
         self.launches += 1
         self._started, self._sticks, self._adapters, self._phones = time.monotonic(), 0, 0, 0
         self.stick, self.network, self.loaded, self.warp, self.paused = None, None, "", False, False
@@ -379,22 +383,30 @@ class VM:
             raise ShellError(f"{command}: {output.strip() or f'status {status}'}")
         return output
 
-    def turn(self, steps: int) -> None:
-        self._require()
-        self.car.turn(steps)
+    def _controls(self, run_id: str | None) -> Car:
+        """Bind an input to one running car, even if the VM name is reused."""
+        with self._power:
+            if run_id is not None and run_id != self.run_id:
+                raise VMError("this VM has restarted. Try the control again")
+            self._require()
+            return self.car
 
-    def press(self, key: str, hold: float = 0.1) -> None:
-        self._require()
-        self.car.press(key, hold)
+    def turn(self, steps: int, *, run_id: str | None = None) -> None:
+        self._controls(run_id).turn(steps)
 
-    def volume(self, steps: int) -> None:
-        self._require()
-        self.car.volume(steps)
+    def press(self, key: str, hold: float = 0.1, *, run_id: str | None = None) -> None:
+        self._controls(run_id).press(key, hold)
 
-    def drive(self, **values: float) -> dict[str, float]:
+    def volume(self, steps: int, *, run_id: str | None = None) -> None:
+        self._controls(run_id).volume(steps)
+
+    def drive(self, *, run_id: str | None = None, **values: float) -> dict[str, float]:
         """Change what the car tells about its trip. Returns all of it."""
-        self._require()
-        return self.car.drive(**values)._asdict()
+        if not values:
+            if self.state != "ready" or not self.alive:
+                raise VMError(f"{self.name} is not running")
+            return self.car.trip._asdict()
+        return self._controls(run_id).drive(**values)._asdict()
 
     def most(self, block: int, instance: int, function: int, data: bytes) -> None:
         """Send a MOST message as a control of the car would."""

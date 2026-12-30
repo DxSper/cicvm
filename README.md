@@ -96,6 +96,7 @@ To try a second installer from the same starting point, run `cicvm -n second up 
 - The display takes the mouse wheel, Page Up and Page Down to turn, the arrow keys, Enter, Escape, `M` for the menu and `O` for options. The knob on the right does the same.
 - Log, Terminal, Activity and Video open from the bar under the display. Network, Android phone, Snapshots and Engine unfold on the right.
 - Open Snapshots and choose Verify to check a backup without loading it. This also works while the VM is off.
+- Car follows the trip values set by other clients. Opening it leaves a paused VM asleep. Edits take effect when you commit the field.
 - CPU is the average over the last minute. 100% is one processor core. An idle CIC still takes about a third of one: pause a VM you do not use, and it resumes at the next command.
 
 ![What an agent did on a VM](docs/images/activity.png)
@@ -114,6 +115,8 @@ ruff check . && pytest
 ```
 
 The tests need neither the engine nor the images.
+
+To run the browser tests as well, install `pip install -e ".[dev,webtest]"` and run `pytest`. They use Microsoft Edge on Windows. If Edge is unavailable, install the test browser first with `python -m playwright install chromium`.
 
 ## License
 

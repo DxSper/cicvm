@@ -18,7 +18,7 @@ Use different VM names for independent runs sharing the same snapshots. For comp
 - `CICVM_VM` selects the VM and `CICVM_AGENT` names you in the activity log. An agent name fits in the `X-Agent` HTTP header with up to 40 printable Latin-1 characters.
 - Commands launched together on the same home and port share one service startup. `cicvm quit` stops every VM and waits for the service to release its port.
 - One operation runs at a time on each VM; others wait up to 30 seconds. Give each agent its own VM.
-- `cicvm pause` freezes a VM and its clock, and it then uses no processor. Any operation on it, `resume` included, lets it run again. Reading the log or the display does not.
+- `cicvm pause` freezes a VM and its clock. Reading the log, display or trip values leaves it paused. Sending controls or changing the trip resumes it.
 
 ## A test loop
 
@@ -189,6 +189,8 @@ def test_installer(cicvm):
 `pytest --cicvm-artifacts cicvm-artifacts` takes the same [failure files](#inspect-a-failure) before cleanup on a test or setup failure. Passing tests leave no files. The fixture still tries to stop the VM after a failed start. A failed stop is reported as a teardown error unless the VM is already gone.
 
 Any other language can use the HTTP API. Its reference is on <http://127.0.0.1:7785/docs>.
+
+The VM status includes a `run_id` for the current launch and the current `trip` when ready. Clients that queue controls can send that ID in the `X-Cicvm-Run` header with `POST /api/vms/{name}/input` and `POST /api/vms/{name}/car`. After a restart or replacement, stale input is rejected with HTTP 409. The browser does this automatically.
 
 ## The guest
 

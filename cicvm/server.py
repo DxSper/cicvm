@@ -32,6 +32,7 @@ STATUS_INTERVAL = 1.0
 LOG_BACKLOG = 256 * 1024
 
 Agent = Annotated[str, Header(alias="X-Agent", max_length=MAX_AGENT)]
+RunId = Annotated[str | None, Header(alias="X-Cicvm-Run", description="run_id from the VM status")]
 ERROR_STATUS = {UnknownVM: 404, VMError: 409, SetupError: 503, ShellError: 502, EngineError: 502,
                 FatError: 422, FileNotFoundError: 404, OSError: 500, TarError: 500}
 
@@ -298,26 +299,28 @@ def create_app(paths: Paths | None = None, on_quit=lambda: None) -> FastAPI:
         return StreamingResponse(viewer.units(first), media_type="video/h264")
 
     @app.post("/api/vms/{name}/input", tags=["guest"])
-    def send_input(name: str, body: Input, agent: Agent = "") -> dict:
+    def send_input(name: str, body: Input, agent: Agent = "", run_id: RunId = None) -> dict:
         """Turn the iDrive knob, then the volume knob, then press a key."""
         vm = fleet.get(name)
         if body.turn:
             with do(name, agent, f"turn {body.turn:+}", body.part_of):
-                vm.turn(body.turn)
+                vm.turn(body.turn, run_id=run_id)
         if body.volume:
             with do(name, agent, f"volume {body.volume:+}", body.part_of):
-                vm.volume(body.volume)
+                vm.volume(body.volume, run_id=run_id)
         if body.key:
             with do(name, agent, f"key {body.key}", body.part_of):
-                vm.press(body.key, body.hold)
+                vm.press(body.key, body.hold, run_id=run_id)
         return {}
 
     @app.post("/api/vms/{name}/car", tags=["guest"])
-    def drive(name: str, body: Trip, agent: Agent = "") -> dict:
+    def drive(name: str, body: Trip, agent: Agent = "", run_id: RunId = None) -> dict:
         """Change what the car tells about its trip. Returns all of it."""
         values = body.model_dump(exclude_none=True)
+        if not values:
+            return fleet.get(name).drive()
         with do(name, agent, " ".join(["car", *(f"{key}={value:g}" for key, value in values.items())])):
-            return fleet.get(name).drive(**values)
+            return fleet.get(name).drive(run_id=run_id, **values)
 
     @app.post("/api/vms/{name}/most", tags=["guest"])
     def most(name: str, body: Message, agent: Agent = "") -> dict:
@@ -513,7 +516,7 @@ async def _stream(socket: WebSocket, fleet: Fleet, name: str) -> None:
             if (vm, vm.launches) != launch:
                 launch, frame = (vm, vm.launches), -1
                 offset = max(0, vm.console.size() - LOG_BACKLOG)
-                await socket.send_json({"type": "log", "reset": True, "text": ""})
+                await socket.send_json({"type": "log", "reset": True, "text": "", "run_id": vm.run_id})
             sequence = await asyncio.to_thread(vm.display.refresh)
             if sequence != frame:
                 frame = sequence

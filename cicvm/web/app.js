@@ -7,13 +7,18 @@ const STATES = { off: "Off", starting: "Starting", ready: "Running", failed: "Fa
 let status = { name, state: "off" };
 const pending = [];             // iDrive inputs not sent yet
 let busy = 0;
+let currentRun = "";
+let view = 0;
+const tripWrites = new Map();
 
 // ---- service
 
 async function api(method, path = "", body, vm = name) {
+  const headers = { "Content-Type": "application/json", "X-Agent": "ui" };
+  if ((path === "/input" || path === "/car") && currentRun) headers["X-Cicvm-Run"] = currentRun;
   const response = await fetch(`/api/vms/${encodeURIComponent(vm)}${path}`, {
     method,
-    headers: { "Content-Type": "application/json", "X-Agent": "ui" },
+    headers,
     body: body && JSON.stringify(body),
   });
   const reply = await response.json().catch(() => ({ error: `The service failed (HTTP ${response.status})` }));
@@ -50,15 +55,20 @@ function connect() {
   socket.onmessage = async ({ data }) => {
     if (data instanceof Blob) return draw(data);
     const message = JSON.parse(data);
-    if (message.type === "log") return appendLog(message);
+    if (message.type === "log") {
+      if (message.reset) selectRun(message.run_id);
+      return appendLog(message);
+    }
     const before = status;
     status = message.vms.find(vm => vm.name === name) ?? { name, state: "off" };
+    selectRun(status.run_id);
     render();
-    if (status.state !== before.state || status.snapshot !== before.snapshot) loadSnapshots();
+    if (status.state !== before.state || status.snapshot !== before.snapshot || status.run_id !== before.run_id) loadSnapshots();
     renderVms(message.vms);
     renderActivity(message.activity);
   };
   socket.onclose = () => {
+    selectRun("");
     status = { name, state: "off", error: "The service is not running" };
     render();
     setTimeout(connect, 1000);
@@ -70,19 +80,38 @@ function connect() {
 const canvas = $("#screen canvas").getContext("2d");
 let drawing = false;
 let latest;
-/** Decodes one picture at a time, always the last one received. */
+function selectRun(id = "") {
+  if (id === currentRun) return;
+  currentRun = id;
+  view++;
+  pending.length = 0;
+  tripWrites.clear();
+  $("#car").reset();
+  $("#grip").onpointermove = null;
+  latest = null;
+  canvas.clearRect(0, 0, canvas.canvas.width, canvas.canvas.height);
+}
+
+/** Decode one picture at a time. Even a slow browser makes progress during a continuous stream. */
 async function draw(blob) {
-  latest = blob;
+  latest = { blob, view };
   if (drawing) return;
   drawing = true;
-  while (latest) {
-    const now = latest;
-    latest = null;
-    const image = await createImageBitmap(now).catch(() => null);
-    if (image && !latest) canvas.drawImage(image, 0, 0);
-    image?.close();
+  try {
+    while (latest) {
+      const now = latest;
+      latest = null;
+      const image = await createImageBitmap(now.blob).catch(() => null);
+      if (!image) continue;
+      try {
+        if (now.view === view) canvas.drawImage(image, 0, 0);
+      } finally {
+        image.close();
+      }
+    }
+  } finally {
+    drawing = false;
   }
-  drawing = false;
 }
 
 function render() {
@@ -105,10 +134,8 @@ function render() {
     button.disabled = busy || !allowed || button.closest("li").ariaBusy === "true";
   }
 
-  if (!ready) {
-    pending.length = 0;
-    canvas.clearRect(0, 0, canvas.canvas.width, canvas.canvas.height);
-  }
+  if (!ready) pending.length = 0;
+  if (ready && status.trip) showTrip(status.trip);
   $("#screen canvas").hidden = !ready;
   $("#notice").hidden = ready;
   $("#notice").textContent = state === "starting" ? "Starting" : error || "This VM is off";
@@ -391,13 +418,32 @@ $("#plug").onsubmit = event => {
   act("POST", "/usb", { path: path.value.trim().replace(/^"|"$/g, ""), usb0: usb0.checked });
 };
 $("#unplug").onclick = () => act("DELETE", "/usb");
-async function drive(values = {}) {
-  const trip = await act("POST", "/car", values);
-  for (const name in trip) $("#car").elements[name].value = trip[name];
+function showTrip(trip) {
+  for (const [key, value] of Object.entries(trip)) {
+    const field = $("#car").elements[key];
+    if (field && field !== document.activeElement && !tripWrites.has(key) && field.valueAsNumber !== value) {
+      field.value = value;
+    }
+  }
 }
 $("#car").onsubmit = event => event.preventDefault();
-$("#car").onchange = ({ target }) => target.reportValidity() && drive({ [target.name]: target.valueAsNumber });
-$("#car-fold").addEventListener("toggle", event => event.target.open && drive());
+$("#car").onchange = async ({ target }) => {
+  if (!target.reportValidity() || status.state !== "ready" || currentRun !== status.run_id) return;
+  const key = target.name, value = target.valueAsNumber, started = view;
+  const previous = tripWrites.get(key);
+  const write = (previous ?? Promise.resolve()).catch(() => {}).then(() => {
+    if (view === started) return api("POST", "/car", { [key]: value });
+  });
+  tripWrites.set(key, write);
+  try {
+    const trip = await write;
+    if (tripWrites.get(key) === write && trip) status.trip = { ...status.trip, [key]: trip[key] };
+  } catch (error) {
+    if (view === started) complain(error);
+  } finally {
+    if (tripWrites.get(key) === write) tripWrites.delete(key);
+  }
+};
 $("#connect").onsubmit = event => {
   event.preventDefault();
   const ports = event.target.ports.value.match(/\d+/g) ?? [];
@@ -476,16 +522,26 @@ async function loadSnapshots() {
 
 // ---- iDrive
 
-let sending = false;
+let sending = null;
 /** Sends the inputs in order, one request at a time. Turns that wait become one. */
 async function send(input) {
+  if (status.state !== "ready" || currentRun !== status.run_id) return;
   const last = pending.at(-1);
   if (input.turn && last?.turn) last.turn = Math.max(-200, Math.min(200, last.turn + input.turn));
   else pending.push(input);
-  if (sending) return;
-  sending = true;
-  while (pending.length) await api("POST", "/input", pending.shift()).catch(complain);
-  sending = false;
+  if (sending === view) return;
+  const started = sending = view;
+  try {
+    while (started === view && pending.length) {
+      try {
+        await api("POST", "/input", pending.shift());
+      } catch (error) {
+        if (started === view) complain(error);
+      }
+    }
+  } finally {
+    if (sending === started) sending = null;
+  }
 }
 
 for (const button of document.querySelectorAll("[data-key]")) button.onclick = () => send({ key: button.dataset.key });

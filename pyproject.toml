@@ -14,6 +14,7 @@ dependencies = ["av>=14", "fastapi>=0.110", "pillow>=10", "psutil>=5.9", "uvicor
 
 [project.optional-dependencies]
 dev = ["httpx", "pytest", "ruff"]
+webtest = ["playwright>=1.45"]
 
 [project.scripts]
 cicvm = "cicvm.cli:main"
