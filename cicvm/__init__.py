@@ -1,3 +1,3 @@
 """Run and drive BMW CIC head unit virtual machines."""
 
-__version__ = "1.15.0"
+__version__ = "1.15.1"
