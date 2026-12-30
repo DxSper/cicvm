@@ -127,7 +127,9 @@ class VM:
         engine = self._engine           # another thread may clear it
         return engine is not None and engine.alive
 
-    def _require(self) -> Engine:
+    def _require(self, run_id: str | None = None) -> Engine:
+        if run_id is not None and run_id != self.run_id:
+            raise VMError("this VM has restarted. Try the operation again")
         if self.state != "ready" or not self.alive:
             raise VMError(f"{self.name} is not running")
         with self._pausing:
@@ -374,9 +376,9 @@ class VM:
 
     # ---- shell and input
 
-    def run(self, command: str, timeout: float = 60) -> tuple[str, int]:
+    def run(self, command: str, timeout: float = 60, *, run_id: str | None = None) -> tuple[str, int]:
         with self.reserve(f"run {command}"):
-            self._require()
+            self._require(run_id)
             return self._shell.run(command, timeout)
 
     def _sh(self, command: str, timeout: float = 60) -> str:
@@ -388,9 +390,7 @@ class VM:
     def _controls(self, run_id: str | None) -> Car:
         """Bind an input to one running car, even if the VM name is reused."""
         with self._power:
-            if run_id is not None and run_id != self.run_id:
-                raise VMError("this VM has restarted. Try the control again")
-            self._require()
+            self._require(run_id)
             return self.car
 
     def turn(self, steps: int, *, run_id: str | None = None) -> None:

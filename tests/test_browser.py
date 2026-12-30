@@ -101,6 +101,61 @@ def test_delayed_key_and_queued_key_do_not_reach_a_replacement_vm(page):
         ("menu", "first"), ("option", "second")]
 
 
+def test_terminal_stays_usable_after_a_restart_and_ignores_late_output(page):
+    status(page)
+    page.locator("[data-panel=terminal]").click()
+    page.evaluate("""() => {
+        window.replies = [];
+        window.runs = [];
+        const request = window.fetch;
+        window.fetch = (url, opts) => {
+          if (!url.endsWith("/run")) return request(url, opts);
+          runs.push(opts.headers["X-Cicvm-Run"]);
+          return new Promise(resolve => replies.push(output => resolve(Response.json({output, status: 0}))));
+        };
+    }""")
+    prompt = page.locator("#prompt input")
+    prompt.fill("echo old")
+    prompt.press("Enter")
+    assert prompt.is_hidden()
+    status(page, "second")
+    assert prompt.is_visible()
+    prompt.fill("echo new")
+    prompt.press("Enter")
+    page.evaluate("replies[0]('late reply')")
+    assert prompt.is_hidden()
+    page.evaluate("replies[1]('current reply')")
+    prompt.wait_for(state="visible")
+    assert page.evaluate("runs") == ["first", "second"]
+    text = page.locator("#output").text_content()
+    assert "current reply" in text and "late reply" not in text
+    assert "Previous VM connection ended" in text
+
+
+def test_queued_wheel_motion_preserves_direction_keys_and_steps_above_the_api_limit(page):
+    status(page)
+    page.evaluate("""
+        window.inputs = [];
+        const request = window.fetch;
+        window.fetch = (url, opts) => {
+          if (!url.endsWith("/input")) return request(url, opts);
+          inputs.push(JSON.parse(opts.body));
+          return Promise.resolve(new Response("{}"));
+        };
+        const turn = deltaY => document.querySelector("#screen").dispatchEvent(new WheelEvent("wheel", {deltaY}));
+        document.querySelector("[data-key=menu]").click();
+        for (let i = 0; i < 215; i++) turn(1);
+        for (let i = 0; i < 4; i++) turn(-1);
+        document.querySelector("[data-key=push]").click();
+        turn(-1);
+        document.querySelector("[data-key=option]").click();
+    """)
+    page.wait_for_function("() => inputs.at(-1)?.key === 'option'")
+    assert page.evaluate("inputs") == [
+        {"key": "menu"}, {"turn": 200}, {"turn": 15}, {"turn": -4},
+        {"key": "push"}, {"turn": -1}, {"key": "option"}]
+
+
 def test_slow_decoder_keeps_updating_and_never_draws_the_previous_run(page):
     status(page)
     page.evaluate("""

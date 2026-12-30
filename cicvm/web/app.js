@@ -3,6 +3,7 @@ const name = new URLSearchParams(location.search).get("vm") || "default";
 const LOG_LINES = 5000;
 const LOG_CHARS = 2 * 1024 * 1024;
 const DETENT = 15;              // degrees of the dial for one step of the knob
+const MAX_TURN = 200;           // steps in one /input request
 const STATES = { off: "Off", starting: "Starting", ready: "Running", failed: "Failed" };
 
 let status = { name, state: "off" };
@@ -16,7 +17,7 @@ const tripWrites = new Map();
 
 async function api(method, path = "", body, vm = name) {
   const headers = { "Content-Type": "application/json", "X-Agent": "ui" };
-  if ((path === "/input" || path === "/car") && currentRun) headers["X-Cicvm-Run"] = currentRun;
+  if (currentRun && ["/input", "/car", "/run"].includes(path)) headers["X-Cicvm-Run"] = currentRun;
   const response = await fetch(`/api/vms/${encodeURIComponent(vm)}${path}`, {
     method,
     headers,
@@ -83,6 +84,10 @@ let drawing = false;
 let latest;
 function selectRun(id = "") {
   if (id === currentRun) return;
+  if (currentRun && $("#output").childElementCount) {
+    $("#output").append(element("pre", "Previous VM connection ended", { className: "typed" }));
+  }
+  $("#prompt").hidden = false;
   currentRun = id;
   view++;
   pending.length = 0;
@@ -373,6 +378,8 @@ let draft = "";
 
 $("#prompt").onsubmit = async event => {
   event.preventDefault();
+  if (event.target.hidden || status.state !== "ready" || currentRun !== status.run_id) return;
+  const started = view;
   const input = event.target.command;
   const command = input.value.trim();
   if (!command) return;
@@ -387,9 +394,11 @@ $("#prompt").onsubmit = async event => {
   $("#prompt").hidden = true;
   try {
     const { output, status: code } = await api("POST", "/run", { command });
+    if (started !== view) return;
     print(output.replace(/\n$/, ""));
     if (code) print(`status ${code}`, "error");
   } catch (error) {
+    if (started !== view) return;
     print(error.reply?.output);
     print(error.message, "error");
   }
@@ -564,12 +573,16 @@ async function loadSnapshots() {
 // ---- iDrive
 
 let sending = null;
-/** Sends the inputs in order, one request at a time. Turns that wait become one. */
+/** Combine turns in the same direction without losing motion at menu boundaries. */
 async function send(input) {
   if (status.state !== "ready" || currentRun !== status.run_id) return;
   const last = pending.at(-1);
-  if (input.turn && last?.turn) last.turn = Math.max(-200, Math.min(200, last.turn + input.turn));
-  else pending.push(input);
+  if (input.turn && last?.turn && Math.sign(input.turn) === Math.sign(last.turn) &&
+      Math.abs(input.turn + last.turn) <= MAX_TURN) {
+    last.turn += input.turn;
+  } else {
+    pending.push(input);
+  }
   if (sending === view) return;
   const started = sending = view;
   try {

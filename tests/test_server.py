@@ -277,6 +277,7 @@ def test_the_trip_reaches_the_car(app, http):
 
 @pytest.mark.parametrize("route,body", [
     ("input", {"key": "menu"}), ("input", {"turn": -3}), ("input", {"volume": 2}), ("car", {"range": 124}),
+    ("run", {"command": "echo hi"}),
 ])
 def test_stale_controls_cannot_wake_a_new_vm_with_the_same_name(app, http, route, body):
     vm, sent = app.state.fleet.get("a", create=True), []
